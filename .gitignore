@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+
+# Virtual envs
+.venv/
+.venv-harness/
+.venv-*/
+
+# Model weights, datasets, replay buffers (large; gitignored by convention)
+*.pt
+*.pth
+*.safetensors
+*.npz
+*.onnx
+wheels/
+out/
+
+# Binary assets/installers
+tools/*.exe
+assets/
+
+# Logs / runtime
+*.log
+*.mp4
+
+# Runtime evidence dirs (per-run screenshots/captures; sibling of out/)
+out_*/

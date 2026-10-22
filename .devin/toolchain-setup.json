@@ -1,0 +1,7 @@
+{
+  "timestamp": "2026-10-21T11:41:58Z",
+  "stacks": ["python"],
+  "created": [],
+  "skipped_existing": ["pyproject.toml", ".venv/", ".venv-harness/", "agent/README.md (project docs)", "DECISIONS.md", "PLAN_FC_V2.md"],
+  "note": "Existing operational pipeline (bot_ui.py, play_bc_pad.py, ViGEmBus) is the source of truth; no lint/test scaffold added to avoid disturbing pinned ML deps (transformers<5, diffusers==0.35.2, torch+cu124)."
+}

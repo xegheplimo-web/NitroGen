@@ -1,0 +1,9 @@
+{
+  "_comment": "Example of the state file that agent/auto_train.py maintains (the real one lives at out/fc/auto_train_state.json and is created automatically). It exists only to make every tick idempotent.",
+
+  "_trained": "session ids already sent through agent/learning_loop.py. A ledger id listed here is never trained on again, so repeated ticks with no new session are no-ops. Seed by hand to skip sessions already trained manually.",
+  "trained": ["session1", "session2"],
+
+  "_last_run": "local ISO timestamp of the most recent learning_loop invocation (null until the first one). Written together with `trained` only after a run finishes.",
+  "last_run": "2026-10-22T01:35:00"
+}

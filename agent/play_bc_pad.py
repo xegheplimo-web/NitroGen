@@ -1,0 +1,448 @@
+"""Play the behaviour-cloned policy on FC Online through a virtual Xbox 360 pad (ViGEmBus).
+
+Why a pad and not keys: FC Online (XIGNCODE3) ignores synthetic keyboard input entirely -- SendInput,
+keybd_event and PostMessage all measured at the idle noise floor and Escape never opened the pause menu.
+A ViGEmBus pad is a kernel-level HID device, the game accepts it (START toggled the pause menu on demand),
+so the policy drives the pad instead.
+
+Never presses START/BACK/GUIDE/thumb clicks: a stray START would open the pause menu mid-match. Only the
+eight gameplay buttons the recorder could produce plus the left stick are used -- plus, in the non-pitch
+branch, the PhaseSkipper's verified B presses to advance waiting screens (entrance/halftime/replays).
+
+Logging (schema v2, everything a later training/debug pass needs):
+  <record>/meta.json      config + policy sha256 + gate spec + argv
+  <record>/episode.jsonl  per frame: index i, t, buttons pressed, lt/rt, lx/ly, gate, latency
+  <record>/probs.jsonl    per frame: all 21 sigmoid probs + raw (pre-deadzone) stick values
+  <record>/frames/NNNNNN.jpg  the exact 256x256 the model saw (i matches the file number)
+  <record>/hud/*.jpg      full-res HUD snapshots every --hud-every seconds (OCR clock/score)
+  <record>/phases/*.jpg + phase_log.jsonl  what the phase skipper did and why (never training labels)
+  <record>/video.mp4      convenience replay (JPEGs are the crash-safe evidence)
+
+    python agent/play_bc_pad.py --policy out/fc/bc/policy_s3.pt --seconds 90 --record out/fc/pad_run1
+    python agent/play_bc_pad.py --policy out/fc/bc/policy_s3.pt --seconds 20 --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import signal
+import sys
+import time
+from collections import deque
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+import vgamepad as vg
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from nitrogen.fc_env import DxgiCapture, find_window, foreground_title  # noqa: E402
+from nitrogen.shared import BUTTON_ACTION_TOKENS  # noqa: E402
+
+try:  # keep the runner usable even if the phase helper cannot be imported
+    from phase_skip import PhaseSkipper  # noqa: E402
+except Exception:  # pragma: no cover
+    PhaseSkipper = None
+
+try:  # realtime occlusion guard: another window covering the game = contaminated capture (D-23)
+    from capture_guard import CaptureGuard  # noqa: E402
+except Exception:  # pragma: no cover
+    CaptureGuard = None
+
+try:  # radar minimap -> low-dim blob state for logging/aux supervision (research_upgrade §3)
+    from radar import extract as radar_extract
+except Exception:  # pragma: no cover
+    radar_extract = None
+
+# Only these tokens are allowed to reach the pad: a stray START would open the pause menu mid-match.
+TOKEN_TO_BUTTON = {
+    "SOUTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
+    "EAST": vg.XUSB_BUTTON.XUSB_GAMEPAD_B,
+    "WEST": vg.XUSB_BUTTON.XUSB_GAMEPAD_X,
+    "NORTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+    "LEFT_SHOULDER": vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER,
+    "RIGHT_SHOULDER": vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER,
+}
+ACTIVE_IDS = [(i, BUTTON_ACTION_TOKENS[i]) for i in range(len(BUTTON_ACTION_TOKENS))
+              if BUTTON_ACTION_TOKENS[i] in TOKEN_TO_BUTTON
+              or BUTTON_ACTION_TOKENS[i] in ("LEFT_TRIGGER", "RIGHT_TRIGGER")]
+LT_ID = BUTTON_ACTION_TOKENS.index("LEFT_TRIGGER")
+RT_ID = BUTTON_ACTION_TOKENS.index("RIGHT_TRIGGER")
+
+
+def _sig_to_interrupt(signum, frame):
+    """A stop request should still reach the finally block: play16 was killed hard and its mp4 lost the
+    moov atom. SIGINT already maps to KeyboardInterrupt; this covers the signals the OS does deliver."""
+    raise KeyboardInterrupt
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--policy", default="out/fc/bc/policy_s3.pt")
+    ap.add_argument("--seconds", type=float, default=90)
+    ap.add_argument("--fps", type=float, default=12.0)
+    ap.add_argument("--title", default="FC ONLINE")
+    ap.add_argument("--stack", type=int, default=3)
+    ap.add_argument("--stick-threshold", type=float, default=0.25)
+    ap.add_argument("--button-threshold", type=float, default=0.5)
+    ap.add_argument("--thresholds", default=None,
+                    help="explicit per-action thresholds json from calibrate_thresholds.py; "
+                         "without it the plain --button-threshold (0.5) is used for every action")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--record", default=None)
+    ap.add_argument("--allow-unfocused", action="store_true")
+    ap.add_argument("--allow-non-pitch", action="store_true",
+                    help="keep sending input even when the frame does not look like the pitch")
+    ap.add_argument("--hud-every", type=float, default=0.0,
+                    help="save a downscaled full-res HUD snapshot every N seconds into <record>/hud/ "
+                         "(for scoreboard/clock OCR by eval_run.py); 0 = off")
+    ap.add_argument("--log-probs", dest="log_probs", action="store_true", default=True,
+                    help="write per-frame model probabilities to <record>/probs.jsonl (default on)")
+    ap.add_argument("--no-probs", dest="log_probs", action="store_false",
+                    help="skip the per-frame probability stream")
+    ap.add_argument("--phase-skip", dest="phase_skip", action="store_true", default=True,
+                    help="auto-advance verified waiting screens (entrance/halftime/replay) with B; "
+                         "every decision is logged to <record>/phases/ (default on)")
+    ap.add_argument("--no-phase-skip", dest="phase_skip", action="store_false",
+                    help="never touch waiting screens — pure policy output only")
+    ap.add_argument("--save-frames", dest="save_frames", action="store_true", default=True,
+                    help="write per-frame JPEGs to <record>/frames (crash-safe evidence; default on)")
+    ap.add_argument("--no-frames", dest="save_frames", action="store_false",
+                    help="skip the JPEG stream (mp4 only)")
+    ap.add_argument("--episode-type", default="bot_eval",
+                    choices=["bot_eval", "human_demo", "human_correction"],
+                    help="provenance for the continuous-learning loop; bot actions are never labels")
+    ap.add_argument("--no-capture-guard", dest="capture_guard", action="store_false", default=True,
+                    help="disable the realtime occlusion guard (frames from a covered game would leak in)")
+    ap.add_argument("--stick-ema", type=float, default=0.4,
+                    help="EMA smoothing on the predicted stick, 0 = off (raw model output). Per-frame "
+                         "outputs jitter direction; a short EMA is the cheap version of the sticky/"
+                         "committed actions GRF and ACT rely on (0.4 @12fps ~ 130 ms lag)")
+    ap.add_argument("--btn-min-hold", type=int, default=2,
+                    help="keep a fired button/trigger on for at least N policy frames (0 = off). "
+                         "Independent per-frame BCE cannot express 'hold A for ~150 ms'")
+    ap.add_argument("--radar-log", dest="radar_log", action="store_true", default=False,
+                    help="extract minimap blobs into <record>/radar.jsonl each gated frame "
+                         "(agent/radar.py; feeds a future aux head or rule layer)")
+    args = ap.parse_args()
+
+    for _sig in ("SIGTERM", "SIGBREAK"):  # Windows: SIGTERM is rarely delivered, SIGBREAK is catchable
+        try:
+            signal.signal(getattr(signal, _sig), _sig_to_interrupt)
+        except (AttributeError, ValueError, OSError):
+            pass
+
+    hwnd = find_window(args.title)
+    if not hwnd:
+        print(f"[abort] window {args.title!r} not found")
+        return 2
+
+    model = torch.jit.load(args.policy, map_location="cpu").eval()
+    policy_sha = _sha256(Path(args.policy))
+
+    # Per-action cut points: a single 0.5 sigmoid cut predicts rare buttons badly, but live A/B (D-019)
+    # showed calibrated cuts are not better either (rate-match -> 0.19 buttons/frame, F1 -> 1.71 vs the
+    # human 0.53). Keep 0.5 as the default; alternate cuts load only when --thresholds is passed.
+    thresh = {name: args.button_threshold for _i, name in ACTIVE_IDS}
+    thresh["LEFT_TRIGGER"] = thresh["RIGHT_TRIGGER"] = args.button_threshold
+    thr_source = "default-0.5"
+    if args.thresholds:
+        thr_path = Path(args.thresholds)
+        if thr_path.exists():
+            try:
+                data = json.loads(thr_path.read_text(encoding="utf-8"))
+                applied = {}
+                for name, row in (data.get("thresholds") or {}).items():
+                    if name in thresh and isinstance(row, dict) and "threshold" in row:
+                        thresh[name] = float(row["threshold"])
+                        applied[name] = thresh[name]
+                thr_source = thr_path.name
+                print(f"[pad] thresholds {thr_path.name}: {applied}", flush=True)
+            except Exception as exc:
+                print(f"[pad] bỏ qua thresholds lỗi ({exc})", flush=True)
+        else:
+            print(f"[pad] cảnh báo: --thresholds {thr_path} không tồn tại — dùng mặc định 0.5", flush=True)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = model.to(device)
+
+    pad = vg.VX360Gamepad()
+    pad.reset()
+    print(f"[pad] policy={args.policy} sha={policy_sha} device={device} dry_run={args.dry_run} "
+          f"buttons={[n for _, n in ACTIVE_IDS]}")
+
+    cap = DxgiCapture(hwnd)
+    guard = CaptureGuard(hwnd) if (CaptureGuard is not None and args.capture_guard) else None
+    print(f"[pad] capture_guard={'ON' if guard is not None else 'off'}", flush=True)
+    hist: deque = deque(maxlen=max(1, args.stack))
+    out = Path(args.record) if args.record else None
+    writer = None
+    frames_dir = None
+    log = None
+    probs_fp = None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+        log = (out / "episode.jsonl").open("w", encoding="utf-8")
+        writer = cv2.VideoWriter(str(out / "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), args.fps, (256, 256))
+        if args.hud_every > 0:
+            (out / "hud").mkdir(exist_ok=True)
+        if args.save_frames:
+            frames_dir = out / "frames"
+            frames_dir.mkdir(exist_ok=True)
+        if args.log_probs:
+            probs_fp = (out / "probs.jsonl").open("w", encoding="utf-8")
+    radar_fp = None
+    if out and args.radar_log and radar_extract is not None:
+        radar_fp = (out / "radar.jsonl").open("w", encoding="utf-8")
+        (out / "meta.json").write_text(json.dumps({
+            "schema_version": 2,
+            "episode_type": args.episode_type,
+            "policy": args.policy,
+            "policy_sha256": policy_sha,
+            "fps_target": args.fps,
+            "seconds": args.seconds,
+            "stack": args.stack,
+            "hud_every": args.hud_every,
+            "log_probs": bool(args.log_probs),
+            "phase_skip": bool(args.phase_skip),
+            "device": device,
+            "pad": "ViGEmBus VX360Gamepad",
+            "thresholds": thresh,
+            "thresholds_source": thr_source,
+            "stick_threshold": args.stick_threshold,
+            "stick_ema": args.stick_ema,
+            "btn_min_hold": args.btn_min_hold,
+            "radar_log": bool(radar_fp),
+            "gate": {"green_frac_min": 0.45, "dark_max": 0.12, "white_max": 0.05},
+            "argv": sys.argv[1:],
+            "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "runner": "play_bc_pad.py",
+            "capture_guard_enabled": guard is not None,
+        }, indent=2), encoding="utf-8")
+
+    skipper = None
+    if args.phase_skip and PhaseSkipper is not None and not args.dry_run:
+        skipper = PhaseSkipper(log_dir=(out / "phases") if out else None)
+
+    t0 = time.perf_counter()
+    paused_fg = False
+    frames = 0
+    hud_idx = 0
+    hud_next = 0.0
+    lat: list[float] = []
+    stats = {"buttons": 0, "stick_on": 0, "pitch": 0, "skipped": 0, "cap_invalid": 0, "held": 0}
+    # Smoothing/commitment state: EMA'd stick values and per-button remaining hold frames.
+    # Both reset whenever input is paused so a stale direction cannot carry across a break.
+    ema_lx = ema_ly = 0.0
+    hold: dict[str, int] = {}
+    stop_file = (out / ".stop") if out else None
+    if stop_file is not None and stop_file.exists():  # stale request left over from a reused record dir
+        stop_file.unlink()
+    try:
+        while (time.perf_counter() - t0) < args.seconds:
+            if stop_file is not None and stop_file.exists():
+                # Graceful stop: lets the summary/mp4 close properly (a hard kill loses both).
+                print("[pad] stop requested via .stop file", flush=True)
+                break
+            if not args.allow_unfocused and args.title.lower() not in foreground_title().lower():
+                if not paused_fg:
+                    print("[pad] unfocused -> input paused (bring the game window to the front)", flush=True)
+                    paused_fg = True
+                ema_lx = ema_ly = 0.0
+                hold.clear()
+                pad.reset()
+                if not args.dry_run:
+                    pad.update()
+                time.sleep(0.05)
+                continue
+            if paused_fg:
+                print("[pad] focused -> resuming", flush=True)
+                paused_fg = False
+            frame = cap.grab()
+            if frame is None:
+                time.sleep(0.01)
+                continue
+            if guard is not None:
+                # A foreign window above the game contaminates the composited capture: send nothing and
+                # record nothing until >= recover_frames clean frames came back (never act on junk).
+                g_usable, _g_info = guard.poll()
+                if not g_usable:
+                    stats["cap_invalid"] += 1
+                    ema_lx = ema_ly = 0.0
+                    hold.clear()
+                    pad.reset()
+                    if not args.dry_run:
+                        pad.update()
+                    time.sleep(0.05)
+                    continue
+            small = cv2.resize(frame, (256, 256), interpolation=cv2.INTER_AREA)
+            # Menus are dark/white; the pitch is green-dominant. Recording what the model actually sees
+            # stops a run from "scoring" while the game sits in a menu.
+            # Gate v3 (calibrated on ~3.1k real gameplay frames + every archived menu/cutscene frame):
+            # v2 still let green-tinted screens through -- measured on a real session, a 19-frame burst of
+            # stick input plus a stray A-press leaked into the post-match UI. The pitch must look like the
+            # pitch: large green share, no bright panels, not dark. Gameplay kept 98.2%, known leaks 0/7.
+            gd = float(small[:, :, 1].mean() - (small[:, :, 0].mean() + small[:, :, 2].mean()) / 2)
+            r, g, b = small[:, :, 2].astype(np.float32), small[:, :, 1].astype(np.float32), small[:, :, 0].astype(np.float32)
+            green_frac = float(((g > r * 1.05) & (g > b * 1.05) & (g > 60)).mean())
+            dark = float((small.mean(axis=2) < 40).mean())
+            white = float((small.mean(axis=2) > 200).mean())
+            on_pitch = green_frac >= 0.45 and dark <= 0.12 and white <= 0.05
+            stats["pitch"] += 1 if on_pitch else 0
+            if skipper is not None and on_pitch:
+                skipper.on_pitch()  # press-once mode: pitch back = next waiting screen may be pressed
+                # Goal/offside replays + entrance screens sit on green backgrounds and pass the gate,
+                # so run the verified prompt check here too (quiet = no log spam). OCR ~0.1-0.2s/2.5s.
+                skipper.maybe_advance(frame, pad, quiet=True)
+            if not on_pitch and not args.allow_non_pitch:
+                stats["skipped"] += 1
+                ema_lx = ema_ly = 0.0
+                hold.clear()
+                pad.reset()
+                if not args.dry_run:
+                    pad.update()
+                if skipper is not None:
+                    skipper.maybe_advance(frame, pad)
+                time.sleep(0.05)
+                continue
+            hist.append(small.astype(np.float32) / 255.0)
+            window = list(hist)
+            while len(window) < args.stack:
+                window.insert(0, window[0])
+            x = torch.from_numpy(np.concatenate(window, axis=2)).permute(2, 0, 1).unsqueeze(0).to(device)
+            t1 = time.perf_counter()
+            with torch.no_grad():
+                logits, axes = model(x)
+            lat.append((time.perf_counter() - t1) * 1000)
+            probs = torch.sigmoid(logits)[0].float().cpu().numpy()
+            ax = axes[0].float().cpu().numpy()
+
+            # Buttons: independent per-frame BCE cannot express "hold for ~150 ms", so a fired
+            # button keeps its slot for --btn-min-hold frames (held = kept only by the hold rule).
+            raw_on = {name: probs[i] > thresh.get(name, args.button_threshold)
+                      for i, name in ACTIVE_IDS}
+            held = []
+            for name, on in raw_on.items():
+                if on:
+                    hold[name] = args.btn_min_hold - 1
+                elif hold.get(name, 0) > 0:
+                    hold[name] -= 1
+                    held.append(name)
+                    raw_on[name] = True
+            pressed = [n for n in raw_on if raw_on[n] and n not in ("LEFT_TRIGGER", "RIGHT_TRIGGER")]
+            lt = 255 if raw_on.get("LEFT_TRIGGER") else 0
+            rt = 255 if raw_on.get("RIGHT_TRIGGER") else 0
+
+            lx_raw, ly_raw = float(ax[0]), float(ax[1])
+            if args.stick_ema > 0:
+                ema_lx = args.stick_ema * ema_lx + (1.0 - args.stick_ema) * lx_raw
+                ema_ly = args.stick_ema * ema_ly + (1.0 - args.stick_ema) * ly_raw
+            else:
+                ema_lx, ema_ly = lx_raw, ly_raw
+            lx, ly = ema_lx, ema_ly
+            if abs(lx) < args.stick_threshold:
+                lx = 0.0
+            if abs(ly) < args.stick_threshold:
+                ly = 0.0
+
+            if not args.dry_run:
+                pad.reset()
+                for name in pressed:
+                    pad.press_button(button=TOKEN_TO_BUTTON[name])
+                pad.left_trigger(value=lt)
+                pad.right_trigger(value=rt)
+                pad.left_joystick_float(x_value_float=lx, y_value_float=ly)
+                pad.update()
+
+            stats["buttons"] += len(pressed) + (1 if lt else 0) + (1 if rt else 0)
+            stats["stick_on"] += 1 if (lx or ly) else 0
+            stats["held"] += len(held)
+            frames += 1
+            if radar_fp is not None:
+                rr = radar_extract(frame)
+                radar_fp.write(json.dumps({"i": frames, "t": round(time.perf_counter() - t0, 3),
+                                           "ok": rr["ok"], "n": rr["n"], "blobs": rr["blobs"]}) + "\n")
+                radar_fp.flush()
+            if out and args.hud_every > 0 and time.perf_counter() - t0 >= hud_next:
+                h, w = frame.shape[:2]
+                hud_img = cv2.resize(frame, (960, int(h * 960.0 / w)), interpolation=cv2.INTER_AREA) if w > 960 else frame
+                cv2.imwrite(str(out / "hud" / f"hud_{hud_idx:04d}.jpg"),
+                            cv2.cvtColor(hud_img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
+                hud_idx += 1
+                hud_next += args.hud_every
+            bgr_small = cv2.cvtColor(small, cv2.COLOR_RGB2BGR)
+            if writer is not None:
+                writer.write(bgr_small)
+            if frames_dir is not None:
+                # Per-frame JPEG: an mp4 killed mid-write loses its moov atom and the whole session's
+                # visual evidence with it (play16/17/18). JPEGs survive, so every match stays usable.
+                cv2.imwrite(str(frames_dir / f"{frames:06d}.jpg"), bgr_small, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if log is not None:
+                # i == the frames/NNNNNN.jpg number, so image <-> action <-> prob rows line up 1:1.
+                log.write(json.dumps({"i": frames, "t": round(time.perf_counter() - t0, 3),
+                                      "buttons": pressed, "held": held, "lt": lt, "rt": rt,
+                                      "lx": round(lx, 3), "ly": round(ly, 3),
+                                      "gate": 1 if on_pitch else 0,
+                                      "lat_ms": round(lat[-1], 2)}) + "\n")
+                log.flush()
+            if probs_fp is not None:
+                # Full 21-sigmoid vector + raw sticks: lets a later pass re-threshold, calibrate and find
+                # near-miss actions without re-running the match.
+                probs_fp.write(json.dumps({"i": frames, "t": round(time.perf_counter() - t0, 3),
+                                           "lat_ms": round(lat[-1], 2),
+                                           "p": [round(float(v), 4) for v in probs],
+                                           "lx_raw": round(lx_raw, 3), "ly_raw": round(ly_raw, 3)}) + "\n")
+                probs_fp.flush()
+            if frames % 60 == 0:
+                print(f"[pad] {frames} frames  {frames / (time.perf_counter() - t0):.1f} fps  {pressed} "
+                      f"lx={lx:+.2f} ly={ly:+.2f} rt={rt}", flush=True)
+            time.sleep(max(0.0, 1.0 / args.fps - (time.perf_counter() - t0) % (1.0 / args.fps)))
+    except KeyboardInterrupt:
+        print("\n[pad] interrupted")
+    finally:
+        pad.reset()
+        if not args.dry_run:
+            pad.update()
+        cap.close()
+        if writer is not None:
+            writer.release()
+        if log is not None:
+            log.close()
+        if probs_fp is not None:
+            probs_fp.close()
+        if radar_fp is not None:
+            radar_fp.close()
+
+    dur = time.perf_counter() - t0
+    summary = {"schema_version": 2,
+               "seconds": round(dur, 1), "frames": frames, "fps": round(frames / dur, 2) if dur else 0,
+               "pitch_pct": round(100 * stats["pitch"] / max(stats["pitch"] + stats["skipped"], 1), 1),
+               "stick_on_pct": round(100 * stats["stick_on"] / max(frames, 1), 1),
+               "mean_buttons_per_frame": round(stats["buttons"] / max(frames, 1), 2),
+               "min_hold_kept_presses": stats["held"],
+               "latency_ms_p50": round(float(np.percentile(lat, 50)), 1) if lat else None,
+               "latency_ms_p95": round(float(np.percentile(lat, 95)), 1) if lat else None,
+               "dry_run": args.dry_run, "policy": args.policy,
+               "policy_sha256": policy_sha, "thresholds_source": thr_source,
+               "phase_skips": (skipper.presses if skipper else 0),
+               "cap_invalid_frames": stats["cap_invalid"],
+               "capture_guard": (guard.meta() if guard is not None else None)}
+    if out:
+        (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

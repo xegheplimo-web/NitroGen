@@ -22,6 +22,14 @@
 (d) game cần LB kèm hướng stick
 (e) device-level cho shoulder buttons riêng (SOUTH/EAST OK)
 
+## 2b. CẤM TUYỆT ĐỐI (máy Sếp, non-interactive — tool call bị reject = cycle chết)
+- KHÔNG scaffold toolchain: KHÔNG sửa pyproject.toml, KHÔNG tạo .devin/* mới, KHÔNG `devin update`,
+  KHÔNG `uv sync` / `uv pip install`, KHÔNG cài bất cứ gì. `.devin/toolchain-setup.json` (2026-10-21)
+  đã chốt: skip scaffold để bảo vệ pinned ML deps (transformers<5) — giữ nguyên quyết định đó.
+- KHÔNG đụng ngoài workspace. KHÔNG tool call cần confirmation — nếu 1 tool call bị reject, DỪNG
+  ngay và ghi vào log, đừng tiếp tục.
+- Chỉ dùng: đọc/ghi file trong repo + chạy lệnh ./.venv/Scripts/python.exe + git trong repo.
+
 ## 3. Việc cần làm (TDD — test RED trước, code sau)
 1. **Audit FAIL_L3** (offline): với 6 responded records (press: t10,t38,t40,t41; control: t6,t33):
    khớp PNG pair → phân loại switch thật / mơ hồ; tính radar context lúc t_cmd

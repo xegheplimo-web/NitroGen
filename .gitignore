@@ -31,3 +31,7 @@ out_*/
 
 # IDE/agent caches
 .serena/
+agent_logs/
+.serena/
+_sandbox/
+.orchestrator/RUNS.jsonl

@@ -797,3 +797,29 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   i=3 control ghi nhận attack_phase context (controls unconditioned per spec T1-r2).
 - **Roadmap:** chờ run xong (~54 records còn, ETA ~17:32) → verdict → D-40.
 
+
+## D-40 — T1-r5 v2 verdict: PARTIAL — gate sạch tuyệt đối (control 0%), L3 response 16.7% (01/11 ~17:52)
+
+- **Full-run 45/45 (30 press attempts + 15 control; mốc "60/60" trong directive là
+  sai thiết kế — spec thật: --reps 30 + 15 control = 45), finished 17:17:25:**
+  press 29 fired / 30 attempts (1 skip `condition_timeout:ball_static`), 24 evaluable,
+  **4 responded → 16.7%** (jump ≥ 0.25); control 15/15 evaluable, **0 responded → 0%**;
+  **Δ = +16.7pp** (r4 zone-only gate: press 11.8% vs control 10% → Δ+1.8pp).
+  L2: 0 failures / 0 missing; contaminated 0; 5 fired-press l3 fail-closed (i=28,32,37,40,41).
+- **D-37 verify (full-run):** 0/29 fired press vi phạm (defense_context.n<5 hoặc
+  ball_x_range<0.05) — "no measurement = no press" hoạt động đúng end-to-end.
+- **D-38 verify (full-run):** 0 l3 window evaluable có marker.n<3 — Fail-Closed median đúng.
+- **Đọc kết quả:** moving-ball AND-gate (L2) loại sạch false-positive ở control
+  (10% → 0%). Bottleneck chuyển sang L3: chỉ 16.7% press hợp lệ tạo marker jump ≥0.25,
+  xa pass_min 95%. Verdict `PARTIAL`, layer_broken `L3_partial`.
+- **Bằng chứng timing (từ records):** jump2 (cửa sổ after2) = cửa sổ max ở 3/4 responded; i=35 chỉ có after1 (jump2=None).
+- **Giả thuyết T1-r6 (chưa xác nhận; T-101 Devin audit sẽ xếp hạng):**
+  1. Stale gate — zone/motion check tại t_decide, nhưng press effect đo ~0.2–0.5s sau
+     khi tình huống có thể đã đổi (ball rời zone, marker chuyển khác).
+  2. Hold 200ms / cửa sổ đo sau sai thời điểm so với khi switch thật xảy ra (xem bằng chứng timing).
+  3. jump_thresh=0.25 có thể quá cao: không có cụm sát ngưỡng (0/20 trong [0.20,0.25); max non-resp jump 0.197).
+- **Implication P0 (FC-SKILL-LIBRARY-001):** fidelity gate ≥95% thao tác hợp lệ hiện
+  16.7% → integration skill library BLOCKED cho đến khi actuator đạt gate (T1-r6+).
+- **Next:** Devin T-101 audit độc lập đã launch (swe-2-max, timeout 3600s, log
+  E:/NitroGen-main-worktrees/_logs/T-101-verify.log). Integrate findings → thiết kế T1-r6.
+

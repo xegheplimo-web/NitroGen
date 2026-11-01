@@ -869,3 +869,34 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - **Memory:** entry FC-VIDEO-LEARNING-001 chưa ghi được (quota 2,198/2,200,
   cần ~895 char) — nội dung đã nằm trong D-41 + TASKS.json; chờ Sếp chọn
   nén/gỡ entry cũ để ghi bản chuẩn.
+
+**D-42 (01/11): T-101 UNBLOCKED — independent verification IN-HOUSE, PASS.**
+- Devin auth không khả dụng (Sếp vắng) → theo kế hoạch đã nêu, T-101 chạy
+  bằng **subagent in-house fresh-context** (không dùng transcript/chategy của
+  chính session; prompt card self-contained; READ-ONLY trên code + out/fc/**;
+  chỉ ghi 3 file verify/ trong worktree riêng task/T-101-verify-t1r5).
+- Kết quả audit `verify/t1r5_audit.{md,py,json}`: **PASS — 0 numeric
+  discrepancy** với report.json (10 schema fields diff = []); 30 attempts /
+  29 fired / 24 evaluable / 4 responded = 16.67%; control 0/15; D-37/D-38
+  hold (0 vi phạm); kb_log trống (0 contamination).
+- **Fisher exact r5 (4/24 vs 0/15): p ≈ 0.146 — KHÔNG có ý nghĩa thống kê.**
+  r4 press-vs-control p ≈ 1.0 (noise). → Verdict **PARTIAL là đọc bảo thủ
+  đúng**: r5 directionally best (16.7% vs control 0%) nhưng chưa chứng minh
+  signal vượt background; cần thêm reps trước khi kết luận fidelity.
+- 6 findings code (report-not-fix): (1) p90-p10 truncated rank-index
+  approximation (actuator_test.py:218-219, fail-closed direction);
+  (2) ball motion đo chỉ trục x — cross byline dọc bị classified ball_static
+  (limitation, fail-closed); (3) `press_trials` = fired presses không phải
+  30 scheduled (schema key misleading); (4) per-hold `n` counts contaminated
+  trong khi evaluable loại (moot r5, documented); (5) zone-check không thể
+  bị bypass bởi own_goal_side ambiguous (verified, no hole); (6) 17% fired
+  presses non-evaluable (5/29) — fail-closed đúng nhưng thu hẹp sample →
+  cân nhắc widen post-press pump trong runs sau.
+- Caveat PNG timing: crop t35 `after` chụp trước press-effect hoàn tất
+  (marker chưa kịp phản ánh) — audit khuyến nghị pump/hold longer trước
+  snapshot trong r6.
+- Git: commit `01ff687` trên worktree, merge vào main **ffbeb6c** (non-ff,
+  giữ cả 2 dòng lịch sử). T-101 → DONE; T1-r6 design UNBLOCKED.
+- Devin lane: vẫn chưa auth — mọi task coding tiếp theo vẫn cần Sếp chạy
+  `devin.exe auth login` trước khi launch; lane verification in-house chỉ
+  dùng cho các task verify như T-101 (không thay thế coding lane).

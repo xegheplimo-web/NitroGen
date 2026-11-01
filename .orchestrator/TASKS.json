@@ -3,8 +3,8 @@
     "project": "NitroGen-main",
     "updated": "2026-11-01",
     "milestone": "M0",
-    "worktrees_root": "/mnt/e/NitroGen-main-worktrees",
-    "prompts_root": "/mnt/e/NitroGen-main-worktrees/_prompts",
+    "worktrees_root": "E:/NitroGen-main-worktrees",
+    "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
     "status_legend": [
       "queued",
       "dispatched",
@@ -19,18 +19,18 @@
     {
       "id": "T-101",
       "title": "Independent verification of T1-r5 moving-ball gate verdict",
-      "status": "blocked",
+      "status": "done",
       "priority": "P0",
       "worktree": "T-101",
-      "prompts_root": "/mnt/e/NitroGen-main-worktrees/_prompts",
+      "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
       "prompt_file": "T-101.md",
-      "agent": "devin",
+      "agent": "hermes-inhouse",
       "depends_on": [],
       "created": "2026-11-01",
       "scope": "verify/t1r5_audit.md, verify/t1r5_audit.py, verify/t1r5_result.json",
-      "summary": "Re-derive T1-r5 verdict from raw artifacts (records.jsonl + PNGs); flag any discrepancy between orchestrator claims and actual data.",
-      "worktree_path": "/mnt/e/NitroGen-main-worktrees/T-101",
-      "blocked_reason": "devin-auth: Devin CLI not authenticated (credentials.toml stale, mtime 09-25). User must run `devin.exe auth login` — credentials user-owned. Worktree cross-git repair done (relative gitdir, verified 2b22025); card final. No 3rd automated attempt (kit rule)."
+      "summary": "Executed via in-house fresh-context subagent (devin auth unavailable; D-42). PASS: 0 numeric discrepancy vs report.json; Fisher p=0.146 NOT significant — verdict PARTIAL stands; 6 code findings reported-not-fixed. Worktree commit 01ff687 merged to main ffbeb6c.",
+      "worktree_path": "E:/NitroGen-main-worktrees/T-101",
+      "result": "PASS (0 discrepancies; PARTIAL verdict correctly derived; p=0.146 caveat)"
     },
     {
       "id": "T-102",

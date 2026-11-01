@@ -7,6 +7,7 @@ analysis core is pure stdlib so these run without Windows/cv2/vgamepad:
 
 from __future__ import annotations
 
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -762,6 +763,293 @@ class TestSummarizeR6(unittest.TestCase):
         self.assertEqual(s["per_arm"]["B"]["skipped"], 2)
         self.assertEqual(s["per_arm"]["B"]["fired"], 8)
         self.assertEqual(s["per_arm"]["B"]["response_rate"], 1.0)
+
+
+class TestSlowSwitchTracker(unittest.TestCase):
+    """T-106 diagnostic layer: a ring buffer around the LB keydown + per-trial
+    track metrics that see the SLOW switch (gradual cursor drift) the
+    instant-jump primary keeps missing. Pure-diagnostic: JUMP_THRESH,
+    l3_evaluate semantics, window_median min_n and verdict logic untouched."""
+
+    KD = 10.0
+    EV = ({"t": KD, "ev": "keydown"}, {"t": KD + 0.3, "ev": "keyup"})
+
+    def _eval(self, rows, events=EV, kd=KD, pressed=True, anchor=KD, l3=None):
+        return at.tracker_evaluate(
+            self._snap(anchor, rows, events),
+            t_keydown=kd, pressed=pressed, l3=l3)
+
+    @staticmethod
+    def _snap(t_anchor, rows, events=()):
+        return {"anchor": t_anchor,
+                "window": (t_anchor - at.TRACK_PRE_S,
+                           t_anchor + at.TRACK_POST_S),
+                "samples": list(rows), "events": list(events)}
+
+    @staticmethod
+    def _row(t, x=None, y=None, ref=None):
+        """One tracker-window row (the shape SwitchTracker.push stores)."""
+        return {"t": float(t), "x": x, "y": y,
+                "conf": 1.0 if x is not None else 0.0,
+                "rx": (ref or {}).get("x"), "ry": (ref or {}).get("y")}
+
+    @classmethod
+    def _track(cls, pos_fn, ref_fn=None, span=(-3.4, 3.4), dt=1.0 / 15.0):
+        """Dense ~15 Hz track at t=KD+t; pos_fn(t) -> (x,y) or None (lost)."""
+        rows, t = [], span[0]
+        while t <= span[1] + 1e-9:
+            p = pos_fn(t)
+            rows.append(cls._row(cls.KD + t,
+                                 *(p if p else (None, None)),
+                                 ref=(ref_fn(t) if ref_fn else None)))
+            t += dt
+        return rows
+
+    # -- spec case 1: no-switch baseline -------------------------------------
+    def test_no_switch_baseline(self):
+        rows = self._track(lambda t: (0.40 + 0.002 * math.sin(9 * t), 0.50))
+        res = self._eval(rows)
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertIsNone(res["censored_reason"])
+        self.assertFalse(res["switch_candidate"])
+        self.assertIsNone(res["switch_origin"])
+        self.assertEqual(res["switch_confidence"], 0.0)
+        self.assertFalse(res["marker_id_change"])
+        self.assertLess(res["net_displacement"], 0.05)
+        self.assertLess(res["cumulative_displacement"], 0.30)
+        self.assertIsNone(res["first_change_latency_ms"])
+        self.assertGreater(res["samples_observed"], 90)
+
+    # -- spec case 2: slow switch (gradual drift crossing 0.25 cumulative) ----
+    def test_slow_switch_gradual_drift(self):
+        """The Sếp-observed case: cursor drifts 0.4 onto the new player over
+        ~2.8 s -- every single step far below TELEPORT, so the instant-jump
+        primary still reads responded!=True while the tracker logs
+        evidence='drift', origin='lb'."""
+        def pos(t):
+            if t < 0.5:
+                return (0.25, 0.50)
+            if t > 3.3:
+                return (0.65, 0.50)
+            f = (t - 0.5) / 2.8
+            return (0.25 + 0.4 * f, 0.50)
+        res = self._eval(self._track(pos))
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertTrue(res["switch_candidate"])
+        self.assertEqual(res["evidence"], "drift")
+        self.assertEqual(res["switch_origin"], "lb")
+        self.assertFalse(res["marker_id_change"])       # the drift signature
+        self.assertGreaterEqual(res["net_displacement"], 0.35)
+        self.assertGreaterEqual(res["cumulative_displacement"],
+                                res["net_displacement"])
+        self.assertGreater(res["first_change_latency_ms"], 300.0)
+        self.assertGreater(res["post_stability_ms"], 500.0)  # took ~2.3 s
+        self.assertGreater(res["switch_confidence"], 0.6)
+        # and the primary instant-jump path indeed misses it
+        l3 = at.l3_evaluate(
+            [sample(self.KD + t, *pos(t))
+             for t in [i * 0.2 - 3.4 for i in range(35)]], self.KD)
+        self.assertNotEqual(l3["responded"], True)
+
+    # -- spec case 3: immediate switch ----------------------------------------
+    def test_immediate_switch_teleport(self):
+        """Fast rebind (R5 responders, jumps 0.26-0.65): one persisted step
+        >= TRACK_TELEPORT at +0.4 s -> marker_id_change, origin 'lb'."""
+        res = self._eval(self._track(
+            lambda t: (0.70, 0.50) if t >= 0.4 else (0.25, 0.50)),
+            l3={"jump_max": 0.45, "thresh": 0.25})
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertTrue(res["switch_candidate"])
+        self.assertEqual(res["evidence"], "teleport")
+        self.assertTrue(res["marker_id_change"])
+        self.assertEqual(res["switch_origin"], "lb")
+        self.assertEqual(res["max_jump"], 0.45)   # legacy value mirrored
+        self.assertAlmostEqual(res["first_change_latency_ms"], 400.0,
+                               delta=100.0)
+        self.assertLess(res["post_stability_ms"], 300.0)   # settles at once
+        self.assertGreaterEqual(res["switch_confidence"], 0.9)
+        mids = {r[1] for r in res["trace"] if r[1] is not None}
+        self.assertEqual(mids, {0, 1})             # two identity tags
+
+    # -- spec case 4: marker overlap (ambiguous) ------------------------------
+    def test_marker_overlap_ambiguous(self):
+        """Markers overlap/extremely close: the cursor relocates a sustained
+        sub-teleport step (0.06) -- a real relocation whose identity change
+        cannot be resolved -> switch_origin='ambiguous'."""
+        res = self._eval(self._track(
+            lambda t: (0.31, 0.50) if t >= 1.0 else (0.25, 0.50)))
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertTrue(res["switch_candidate"])
+        self.assertEqual(res["evidence"], "ambiguous")
+        self.assertEqual(res["switch_origin"], "ambiguous")
+        self.assertFalse(res["marker_id_change"])
+        self.assertLess(res["net_displacement"], at.JUMP_THRESH)
+        self.assertGreater(res["switch_confidence"], 0.2)
+        self.assertLess(res["switch_confidence"], 0.6)
+
+    # -- spec case 5: radar dropout mid-window (CENSORED) ---------------------
+    def test_radar_dropout_mid_window_censored(self):
+        """1 s of no samples inside the post window -> CENSORED, the trial is
+        non-evaluable for the tracker."""
+        rows = [r for r in self._track(lambda t: (0.25, 0.50))
+                if not (self.KD + 1.0 <= r["t"] <= self.KD + 2.0)]
+        res = self._eval(rows)
+        self.assertFalse(res["evaluable"])
+        self.assertEqual(res["censored_reason"], "radar_drop_mid_window")
+        self.assertGreaterEqual(res["gap_ms"], 900.0)
+
+    # -- spec case 6: out-of-order timesteps ----------------------------------
+    def test_out_of_order_timesteps(self):
+        """The ring can see rows out of t-order (async writer): evaluation
+        sorts by t and yields the identical answer."""
+        rows = self._track(lambda t: (0.70, 0.50) if t >= 0.4
+                           else (0.25, 0.50))
+        a = self._eval(rows)
+        b = self._eval(list(reversed(rows)))
+        for k in ("switch_candidate", "switch_origin", "marker_id_change",
+                  "net_displacement", "cumulative_displacement",
+                  "first_change_latency_ms", "post_stability_ms",
+                  "samples_observed", "evaluable"):
+            self.assertEqual(a[k], b[k], k)
+        self.assertEqual(b["switch_origin"], "lb")
+        self.assertTrue(b["marker_id_change"])
+
+    # -- spec case 7: camera move (whole-radar translation) -------------------
+    def test_camera_move_translation(self):
+        """Camera cut/pan: marker AND the reference (own centroid/ball) shift
+        by the same vector -> compensated net ~0 -> NOT a switch."""
+        res = self._eval(self._track(
+            lambda t: (0.60, 0.50) if t >= 1.0 else (0.25, 0.50),
+            ref_fn=lambda t: {"x": 0.85, "y": 0.30} if t >= 1.0
+            else {"x": 0.50, "y": 0.30}))
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertGreaterEqual(res["camera_shift"], 0.30)   # move is seen
+        self.assertGreaterEqual(res["net_displacement_raw"], 0.30)
+        self.assertLess(res["net_displacement"], 0.05)   # ...but cancelled
+        self.assertFalse(res["switch_candidate"])
+        self.assertIsNone(res["switch_origin"])
+
+    # -- spec case 8: game auto-switch outside our LB window ------------------
+    def test_auto_switch_outside_lb_window(self):
+        """The game rebinds the cursor on its own BEFORE our keydown -> the
+        tracker still logs the switch, origin='auto' (not caused by our LB).
+        Same verdict for a control trial (no keydown at all)."""
+        pos = lambda t: (0.70, 0.50) if t >= -1.0 else (0.25, 0.50)
+        res = self._eval(self._track(pos))
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertTrue(res["switch_candidate"])
+        self.assertEqual(res["switch_origin"], "auto")
+        self.assertLessEqual(res["first_change_latency_ms"], 0.0)
+        res_ctl = self._eval(self._track(pos), events=(), kd=None,
+                             pressed=False)
+        self.assertEqual(res_ctl["switch_origin"], "auto")
+        self.assertIsNone(res_ctl["first_change_latency_ms"])
+
+    # -- spec case 9: duplicate keydown events --------------------------------
+    def test_duplicate_keydown_events(self):
+        """A double-stamped keydown inside the dedup window collapses to one
+        marker; a genuinely repeated press far later is kept as a second
+        event. Evaluation is unaffected."""
+        tr = at.SwitchTracker()
+        for r in self._track(lambda t: (0.25, 0.50)):
+            tr.push(r["t"], {"x": r["x"], "y": r["y"]}, ok=True)
+        tr.mark_event(self.KD, "keydown")
+        tr.mark_event(self.KD + 0.05, "keydown")   # duplicate stamp -> dropped
+        tr.mark_event(self.KD + 0.30, "keyup")
+        snap = tr.snapshot(self.KD)
+        self.assertEqual([e["ev"] for e in snap["events"]],
+                         ["keydown", "keyup"])
+        res = at.tracker_evaluate(snap, t_keydown=self.KD, pressed=True)
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertFalse(res["switch_candidate"])
+        tr.mark_event(self.KD + 2.0, "keydown")    # real repeat -> kept
+        self.assertEqual([e["ev"] for e in tr.snapshot(self.KD)["events"]],
+                         ["keydown", "keyup", "keydown"])
+
+    # -- spec case 10: match-end inside window (CENSORED) ---------------------
+    def test_match_end_inside_window_censored(self):
+        """Radar stops producing the marker at +2.0 s and never comes back
+        (match ended / cutscene): trailing loss -> 'match_end_in_window'."""
+        res = self._eval(self._track(
+            lambda t: (0.25, 0.50) if t <= 2.0 else None))
+        self.assertFalse(res["evaluable"])
+        self.assertEqual(res["censored_reason"], "match_end_in_window")
+
+    # -- spec rule: cumulative_displacement is SUPPORTING, never standalone ---
+    def test_cumulative_never_standalone_proof(self):
+        """Heavy bounded wander can sum >0.25 of path with no rebind and no
+        net move -- it must NOT raise switch_candidate on its own."""
+        res = self._eval(self._track(
+            lambda t: (0.25 + 0.03 * math.sin(3.0 * t),
+                       0.50 + 0.03 * math.cos(2.0 * t))))
+        self.assertTrue(res["evaluable"], res["censored_reason"])
+        self.assertGreaterEqual(res["cumulative_displacement"], 0.25)
+        self.assertFalse(res["switch_candidate"])
+        self.assertIsNone(res["switch_origin"])
+
+    # -- schema: records.jsonl additions present from creation -----------------
+    def test_tracker_record_schema(self):
+        rec = at.new_record(1, {"kind": "press", "hold_ms": 200,
+                                "button": "LB"})
+        for k in ("tracker_version", "pre_window", "post_window",
+                  "samples_observed", "gap_ms", "switch_candidate",
+                  "switch_confidence", "switch_origin", "censored_reason",
+                  "evaluable", "tracker"):
+            self.assertIn(k, rec)
+        self.assertEqual(rec["tracker_version"], at.TRACKER_VERSION)
+        self.assertFalse(rec["evaluable"])        # defaults until evaluated
+        res = self._eval(self._track(
+            lambda t: (0.70, 0.50) if t >= 0.4 else (0.25, 0.50)))
+        at.apply_tracker_result(rec, res)
+        self.assertTrue(rec["evaluable"])
+        self.assertTrue(rec["switch_candidate"])
+        self.assertEqual(rec["switch_origin"], "lb")
+        self.assertGreater(rec["samples_observed"], 90)
+        self.assertIsNotNone(rec["gap_ms"])
+        for k in ("net_displacement", "cumulative_displacement", "max_jump",
+                  "marker_id_change", "first_change_latency_ms",
+                  "post_stability_ms", "trace", "events"):
+            self.assertIn(k, rec["tracker"])
+        import json
+        json.dumps(rec)     # the full record stays JSONL-serializable
+        # a skipped trial keeps the defaults (window never formed)
+        rec2 = at.new_record(2, {"kind": "press", "hold_ms": 200})
+        rec2["skipped"] = True
+        at.finalize_trial(rec2)
+        self.assertIsNone(rec2["censored_reason"])
+        self.assertFalse(rec2["switch_candidate"])
+        self.assertIsNone(rec2["tracker"])
+
+    # -- ring mechanics: prune + sort + separate events ------------------------
+    def test_ring_snapshot_prunes_sorts_separates(self):
+        tr = at.SwitchTracker()
+        for t in (0.9, 0.1, 0.5, 0.3):            # pushed out of order
+            tr.push(t, {"x": 0.2, "y": 0.5}, ok=True)
+        tr.mark_event(0.55, "keydown")
+        snap = tr.snapshot(1.0)
+        ts = [s["t"] for s in snap["samples"]]
+        self.assertEqual(ts, [0.1, 0.3, 0.5, 0.9])   # sorted on snapshot
+        self.assertEqual([e["ev"] for e in snap["events"]], ["keydown"])
+        self.assertEqual(snap["window"], (1.0 - at.TRACK_PRE_S,
+                                          1.0 + at.TRACK_POST_S))
+        tr2 = at.SwitchTracker(keep_s=1.0)            # retention bound
+        for t in (0.1, 0.5, 0.9):
+            tr2.push(t, {"x": 0.2, "y": 0.5}, ok=True)
+        tr2.push(2.5, {"x": 0.3, "y": 0.5}, ok=True)
+        self.assertEqual([r["t"] for r in tr2.buf], [2.5])
+
+    # -- flicker cannot mint a rebind ------------------------------------------
+    def test_single_sample_flicker_not_a_rebind(self):
+        """A one-frame jump out-and-back (the 0.70-frac flicker floor) is not
+        persisted, so it mints no identity change and no switch_candidate."""
+        def pos(t):
+            if abs(t - 1.0) < 0.034:
+                return (0.85, 0.90)   # exactly one 15 Hz sample far away
+            return (0.25, 0.50)
+        res = self._eval(self._track(pos))
+        self.assertFalse(res["marker_id_change"])
+        self.assertFalse(res["switch_candidate"])
+        self.assertGreater(res["cumulative_displacement"], 1.0)  # logged anyway
 
 
 if __name__ == "__main__":

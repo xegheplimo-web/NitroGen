@@ -29,6 +29,8 @@ here touches Ultimate Team or any online mode.
     python agent/overnight_fc.py --observe           # classify + log only (calibrate)
     python agent/overnight_fc.py --matches 30        # overnight loop (default policy)
     python agent/overnight_fc.py --once --observe    # one classification + one action
+    python agent/overnight_fc.py --matches 30 --no-match-auto-park
+        # T-108: park + exit 3 after 2 consecutive no-match rounds (see agent/auto_park.py)
 """
 
 from __future__ import annotations
@@ -62,6 +64,11 @@ try:  # audited waiting-screen heuristics (P0b audit): normalization, live-HUD s
 except ImportError:  # pragma: no cover
     from phase_skip import (ADVANCE_PROMPTS, FUSED_PROMPTS, _CLOCK_RE,
                             _looks_live, _norm, _phrase_hit, _tok_eq)
+
+try:  # T-108 no-match auto-park watcher (pure stdlib — safe next to cv2 imports)
+    from agent import auto_park  # noqa: E402
+except ImportError:  # pragma: no cover
+    import auto_park  # noqa: E402
 
 OUT = REPO / "out" / "fc" / "overnight"
 STOP_FILE = OUT / "STOP"
@@ -197,11 +204,16 @@ def _grab(title: str = "FC ONLINE"):
     return frame
 
 
-def run_segment(policy: str, seconds: float, record_dir: Path) -> int:
-    """One segment = one play_bc_pad subprocess (its PhaseSkipper owns all presses)."""
+def run_segment(policy: str, seconds: float, record_dir: Path,
+                radar_log: bool = False) -> int:
+    """One segment = one play_bc_pad subprocess (its PhaseSkipper owns all presses).
+    radar_log=True adds --radar-log so the T-108 auto-park watcher gets its only
+    trusted IN_MATCH evidence (radar.jsonl marker rows)."""
     cmd = [str(PY), str(REPO / "agent" / "play_bc_pad.py"), "--policy", policy,
            "--seconds", str(seconds), "--record", str(record_dir),
            "--episode-type", "bot_eval", "--hud-every", "10", "--allow-non-pitch"]
+    if radar_log:
+        cmd.append("--radar-log")
     print(f"[seg] $ {' '.join(cmd)}", flush=True)
     return subprocess.call(cmd, cwd=str(REPO))
 
@@ -215,6 +227,11 @@ def main() -> int:
     ap.add_argument("--observe", action="store_true",
                     help="never launch segments — just classify + log every screen (calibration)")
     ap.add_argument("--once", action="store_true", help="one classify + one action, then exit")
+    ap.add_argument("--no-match-auto-park", dest="no_match_auto_park",
+                    action="store_true",
+                    help="T-108: after each segment evaluate in-match evidence; park the "
+                         "loop + exit 3 after auto_park.MAX_NO_MATCH_ROUNDS consecutive "
+                         "no-match rounds (adds --radar-log to segments so radar.jsonl exists)")
     ap.add_argument("--title", default="FC ONLINE")
     args = ap.parse_args()
 
@@ -256,10 +273,24 @@ def main() -> int:
                     time.sleep(8)  # observe cadence: ~1 sample/8s, not per-OCR-tick
             else:
                 seg = OUT / f"seg_{time.strftime('%m%d_%H%M%S')}"
-                code = run_segment(args.policy, args.segment_seconds, seg)
+                code = run_segment(args.policy, args.segment_seconds, seg,
+                                   radar_log=args.no_match_auto_park)
                 log({"action": "segment_done", "exit": code, "dir": seg.name})
                 if code == 0 and (seg / "summary.json").exists():
                     matches_done += 1
+                if args.no_match_auto_park:
+                    verdict = auto_park.check_round(
+                        seg, state_dir=REPO / "out" / "fc",
+                        notify_log=REPO / "out" / "fc" / auto_park.NOTIFY_NAME)
+                    log({"event": "auto_park", "state": verdict["state"],
+                         "consecutive": verdict["consecutive_no_match_rounds"],
+                         "in_match_seconds": verdict.get("in_match_seconds"),
+                         "evidence": verdict.get("evidence")})
+                    if verdict["state"] == auto_park.PARKED:
+                        log({"event": "stop", "reason": auto_park.PARK_REASON,
+                             "marker": verdict.get("marker")})
+                        run_log.close()
+                        return auto_park.EXIT_PARKED
         elif state == "menu":
             # v1: never launch or navigate from the club UI — bank the frame for
             # calibration instead. Timestamped copy only when the screen changed.

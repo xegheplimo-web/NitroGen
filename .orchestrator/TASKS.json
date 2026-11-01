@@ -48,7 +48,7 @@
     {
       "id": "T-103",
       "title": "FC-VIDEO-LEARNING-001 — IDM pipeline: video -> pseudo-actions -> training data",
-      "status": "queued",
+      "status": "in_progress",
       "priority": "P1",
       "agent": "devin",
       "depends_on": [
@@ -56,6 +56,7 @@
       ],
       "source_doc": "composer-pastes ec8e37 (2026-11-01 17:39, 8005 chars, read full)",
       "created": "2026-11-01",
+      "progress_2026-11-01_late": "V1 recon DONE (D-41): FCO26_001/002/008 verified, no gamepad overlay -> IDM route. S2: kit analyze_local_video.py patched to GPT-6-Pro-approved 3-state rights model; provenance-only pass complete on all 3 MP4 (out/video/fifa_v1/provenance/); decode BLOCKED pending operator-verified rights. Per D-43 verdict: NO MP4 analysis/training until Sếp records licensed_to_analyze + license evidence; playbook notes (manual) are separate from ML datasets.",
       "summary": "Video learning engine per user directive. Video lacks button labels -> train IDM on repo human-demo gamepad JSONL (after sync audit); run IDM on external video -> pseudo_actions + confidence, UNKNOWN for low-conf; fine-tune with weighted expert + filtered pseudo; no future leakage (IDM sees before/after, policy sees only past). 3 video types: A=pro matches (Opponent Intelligence G1-G4), B=overlay-labeled (behavioral cloning), C=self-recorded with gamepad JSONL (trains IDM). Do NOT reuse VPT Minecraft model; FC-specific IDM. Only owned/licensed video. Doc rule: run PARALLEL with switching fixes but ONLY analysis/playbook/candidate-dataset first; no auto-train from arbitrary downloads; no champion replacement without approval.",
       "gates": {
         "V1": "Import MP4 + provenance + FPS/timestamp normalization: 100% clips provenance + valid sync",
@@ -65,6 +66,18 @@
         "V5": "Tactical playbook: situations + confidence + video source + retrievable",
         "V6": "Fine-tune + gameplay A/B: no regression; >=10 matches; pitch_pass >=0.60"
       }
+    },
+    {
+      "id": "T-104",
+      "title": "T1-r6 — L3 diagnosis: 2×2 factorial (gate-recheck × hold) + full temporal instrumentation",
+      "status": "blocked",
+      "priority": "P0",
+      "agent": "devin",
+      "depends_on": [],
+      "created": "2026-11-01",
+      "prompt_file": "_prompts/ (see T1-r6 design in D-43 + verify/t1r5_audit.md findings)",
+      "summary": "Per GPT-6-Pro consult (D-43): rank (b) hold/window-timing > (a) stale-gate > (c) jump-threshold. Implement in agent/actuator_test.py: 2x2 factorial arm assignment {gate: current vs recheck-at-t_keydown} x {hold: 200ms vs 400ms}, 10 press trials/arm + 5 control; observe 1.0s after keydown for ALL arms; add y-motion to ball-moving proxy (treat bx-flat but by-moving as moving, matching audit finding #2); extend post-press pump before PNG capture (audit finding #6: 17% non-evaluable); log timings t_decide/t_gate/t_keydown/t_keyup/t_frame_capture/t_response_first and fields bx/by/vx/vy/speed/zone/conf, gate_at_decide/gate_at_keydown/gate_changed/hold_ms, jump_max/jump_time_ms/switch_detected/switch_latency_ms/actor_before/actor_after/track_conf. Keep D-37 fail-closed gate + window_median min_n=3. NO threshold lowering (per GPT: weakest hypothesis). Update unittest for new fields. Live run requires FC Online foreground; 25 min budget.",
+      "blocked_reason": "devin-auth: lane coding requires Devin CLI authenticated; user must run `devin.exe auth login`."
     }
   ],
   "backlog": []

@@ -900,3 +900,60 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - Devin lane: vẫn chưa auth — mọi task coding tiếp theo vẫn cần Sếp chạy
   `devin.exe auth login` trước khi launch; lane verification in-house chỉ
   dùng cho các task verify như T-101 (không thay thế coding lane).
+
+**D-43 (01/11): GPT-6-Pro consult (reasoning effort High) — 4 quyết định lớn.**
+- Kênh: chatgpt.com qua Chrome debug CDP (Sếp yêu cầu "cùng GPT tham khảo"
+  trước các quyết định lớn); Conv `6ae73510`; transcript đầy đủ:
+  `out/consult/gpt6pro_2026-11-01_t1r6_rights_fidelity_review.md`.
+- **Verdict tổng: CONDITIONAL GO** — tiếp L3 experiments trên Open Soccer;
+  KHÔNG mở skill-library gate; KHÔNG thay champion; KHÔNG dùng 3 MP4 vào
+  training khi quyền chưa rõ.
+- **1) T1-r6 ranking** (điều tra trước, chưa là xác suất): (b) hold/window
+  timing > (a) stale-gate > (c) jump_thresh 0.25 (yếu nhất — không có
+  non-resp trong [0.20,0.25), hạ ngưỡng không cứu được các trial đã thấy).
+  Thiết kế: factorial 2×2 {gate: current vs recheck-ngay-trước-keydown} ×
+  {hold: 200 vs 400ms} 10 trials/nhóm + 5 control; observe tới 1.0s sau
+  keydown ở TẤT CẢ nhóm. Instrument records.jsonl: t_decide/t_gate/t_keydown/
+  t_keyup/t_frame_capture/t_response_first; bx/by/vx/vy/speed/zone/conf;
+  gate_at_decide/gate_at_keydown/gate_changed/hold_ms; jump_max/jump_time/
+  switch_detected/switch_latency_ms/actor_before/actor_after/track_conf.
+  THÊM y-motion vào ball-moving proxy (cross byline dọc); KÉO DÀI post-press
+  pump trước PNG (17% non-evaluable).
+- **2) Fidelity ≥95% path**: diagnose L3 trước (instrument → diagnose → fix
+  control), rồi skill architecture: visual closed-loop + deterministic
+  controller (Observe→Select→Act→Verify→Recover) + verified BC với
+  confidence gate. Route khác đáng khai thác: hierarchical planning +
+  predictive interception KHÔNG RL (high-level planner chọn tactic áp sát/
+  cắt lane/bọc lót; low-level CDP executor; receding-horizon replanning
+  khi bóng/actor đổi; offline source inspection của Open Soccer để hỗ trợ
+  plan — không runtime injection). Giữ gate ≥95% nhưng đo trên frozen
+  eval độc lập + stratified theo tình huống + sample đủ + CI; THÊM
+  match-level metrics (defensive recovery, goals conceded, win-rate đối
+  chứng) vì 95% fidelity đơn lẻ ≠ đá mạnh.
+- **3) Rights mode**: REJECT "third_party_analysis_only" như một quyền
+  (mô tả mục đích, không chứng minh quyền) → **APPROVE 3-state**:
+  own_recording | licensed_to_analyze | **third_party_rights_unverified**
+  (metadata/provenance + manual review qua nguồn được phép; CHẶN decode
+  MP4 đến khi quyền được xác minh). Metadata bắt buộc: source_channel,
+  video_id, rights_holder, acquisition_method, license_evidence,
+  rights_status, reviewed_by. Default-deny decode/frames/export/dataset/
+  training khi unverified; playbook thủ công TÁCH khỏi dataset ML; khi
+  được phép candidate-dataset: tag low_trust + lineage + KHÔNG ground
+  truth; không export clip ra ngoài phạm vi được phép. **Lỗ hãn nhất của
+  đề xuất cũ**: pseudo-actions/derived data có thể là đường vòng khai
+  thác content chưa phép bất chấp IDM dùng repo JSONL (provenance label
+  ≠ content rights).
+- **4) CUT/SKIP**: CUT phân tích toàn bộ 500' MP4 ngay (rights chưa rõ +
+  domain gap); SKIP tuning jump_thresh riêng; DEFER retrain BC trước khi
+  fix L3; CUT mở nhiều skill đồng thời; CUT chạy thêm trials với logging
+  cũ; BLOCK champion-change và RL.
+- **Critical path:** Instrument → Diagnose L3 → Fix control → Verify skill
+  → Collect trusted demos → BC → Frozen eval → Approval.
+- **Đã áp dụng ngay (T-103 S2):** kit `analyze_local_video.py` patch
+  3-state + metadata-only mode chạy được trên CẢ 3 MP4 (provenance ghi ở
+  `out/video/fifa_v1/provenance/FCO26_00{1,2,8}/analysis_summary.json`,
+  FCO26_008 xong: 437.4s/1080p30, sha256 `0235…01c4`, frames_sampled=0,
+  PROVENANCE_ONLY_DECODE_BLOCKED). Mở quyền decode = quyết của Sếp
+  (cần `--rights licensed_to_analyze` + `--license-evidence`).
+- **Next:** T-104 card T1-r6 (2×2 + instrumentation + y-motion + pump) cho
+  Devin lane khi Sếp chạy `devin.exe auth login`.

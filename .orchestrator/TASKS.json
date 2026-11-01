@@ -1,0 +1,53 @@
+{
+  "meta": {
+    "project": "NitroGen-main",
+    "updated": "2026-11-01",
+    "milestone": "M0",
+    "worktrees_root": "/mnt/e/NitroGen-main-worktrees",
+    "prompts_root": "/mnt/e/NitroGen-main-worktrees/_prompts",
+    "status_legend": [
+      "queued",
+      "dispatched",
+      "in_progress",
+      "verifying",
+      "done",
+      "blocked",
+      "failed"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "T-101",
+      "title": "Independent verification of T1-r5 moving-ball gate verdict",
+      "status": "running",
+      "priority": "P0",
+      "worktree": "T-101",
+      "prompts_root": "/mnt/e/NitroGen-main-worktrees/_prompts",
+      "prompt_file": "T-101.md",
+      "agent": "devin",
+      "depends_on": [],
+      "created": "2026-11-01",
+      "scope": "verify/t1r5_audit.md, verify/t1r5_audit.py, verify/t1r5_result.json",
+      "summary": "Re-derive T1-r5 verdict from raw artifacts (records.jsonl + PNGs); flag any discrepancy between orchestrator claims and actual data.",
+      "worktree_path": "/mnt/e/NitroGen-main-worktrees/T-101",
+      "launched": "2026-11-01 17:50",
+      "log": "E:/NitroGen-main-worktrees/_logs/T-101-verify.log",
+      "model": "swe-2-max",
+      "timeout_s": 3600
+    },
+    {
+      "id": "T-102",
+      "title": "FC-SKILL-LIBRARY-001 — RS control + 12 tactical behaviors + SkillExecutor timing",
+      "status": "queued",
+      "priority": "P1",
+      "agent": "devin",
+      "depends_on": [
+        "T-101"
+      ],
+      "gate": "P0 gamepad fidelity >= 95% (actuator_test press->response; T1-r5 = 16.7% — BLOCKED)",
+      "created": "2026-11-01",
+      "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11."
+    }
+  ],
+  "backlog": []
+}

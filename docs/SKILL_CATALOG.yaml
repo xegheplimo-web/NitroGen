@@ -1,0 +1,63 @@
+# SKILL_CATALOG.yaml — Unified Policy Taxonomy (GATE-A skeleton)
+# 13 capability domains; per-domain sub-skills will be finalized by audit once labeled data
+# exists (directive §2: 60–90 sub-skills target, count decided by audit, not aspiration).
+# Status vocabulary: VERIFIED / PARTIAL / MISSING / BLOCKED (same contract as AUDIT_BASELINE).
+schema_version: 1
+date: 2026-11-02
+champion: policy_s3.pt (sha256 9557da86…)
+rule: " Subcommittee sample counts below count VALID HUMAN frames only (bot_observation never
+  counts). Split shares from train_manifest_20261102.json: train session1 10,597f / val kb2
+  17,371f / holdout session2 2,573f (immutable)."
+domains:
+  S01_situational_awareness:
+    situation: ball/teammates/opponents/selected-player marker/possession/attack-direction
+    current_source: radar blobs (own/opp/marker classes, 15Hz) VERIFIED
+    gaps: [possession ground-truth, attack-direction signal, scoreboard/goal events OCR]
+    status: PARTIAL
+    sample_frames_available: "all VALID human frames have radar summaries; per-domain label QA pending"
+  S02_off-ball_movement:
+    sub_skills: [holding-distance, positioning, off-the-ball runs, escape-mark, formation]
+    positives: "implicit in HUMAN frames; not segmented"
+    status: MISSING (no per-skill tag)
+  S03_first_touch:
+    sub_skills: [receive, turn, shield, one-touch pass control]
+    status: MISSING
+  S04_short_passing:
+    note: "NOT segmented; prompt 'chuyền kỹ thuật' covered in code logs earlier"
+    positives: "implicit; south-press distributions measured in round telemetry (not per-skill)"
+    status: MISSING
+  S05_through_pass_creativity:
+    status: MISSING
+    notes: "needs receiver-space signal from radar geometry — fails T-113 precondition"
+  S06_aerial_wing_attack:
+    sub_skills: [crosses, cut-backs, headers, positioning]
+    status: MISSING
+    notes: "T-113 AttackingPlanner includes cross logic; needs segment data before trust"
+  S07_dribbling_skills:
+    sub_skills: [LS/RS dribble, changes of pace, shield dribble, skill moves, cancel]
+    status: MISSING (unfiltered joystick labels present but not tagged; skill moves not observed)
+    notes: "FC Online gameplay update 04/2026: combos unknown → do not trust old tutorials"
+  S08_shooting:
+    sub_skills: [shot-direction, shot-power (hold_ms calibration), shots on ground/lofted, shoot-vs-pass decision]
+    current: "T-113 ShootingController has uncalibrated hold_ms table; fallback pass-only"
+    status: PARTIAL/MISSING for power calibration; decision logic geometry-policed
+  S09_individual_defense:
+    sub_skills: [jockey, spacing, ball-contest, selective tackle, foul avoidance]
+    status: MISSING
+  S10_player_switch:
+    mapping: "LB/RS — VERIFIED in code; gameplay-context behavior UNKNOWN (GATE-B pilot needed)"
+    current_bot_state: "lb_presses=0 in all 10 analyzed rounds → switch_success_proxy NOT_MEASURED; T-106 tracker ready to score once bot presses"
+    status: MISSING data + KNOWN BUG lane (coordinated with T-104, must not collide)
+  S11_collective_defense:
+    sub_skills: [pressing, cover, drop-back, counter-press, attack→defense transition]
+    status: MISSING
+  S12_set_pieces_and_goalkeeper:
+    sub_skills: [throw-in, corner, free-kick, penalty, goal kicks]
+    current: "T-113 SetPieceController FSM merged (rule layer, fail-closed); HOLD calibration MISSING; NOT wired into play path yet"
+    status: PARTIAL (code) / MISSING (calibration + human demo episodes 30–50/type target)
+  S13_match_management:
+    sub_skills: [tempo, score-keeping strategy, valid formation changes, opponent reaction]
+    status: MISSING
+    blockers: [scoreboard OCR not implemented, T-109 ledger currently doesn't carry score]
+priorities_per_directive: [S10, S01-possession, S04, S08, S11, S12, S13]  # directive: switch/interception, possession, passing, shooting, defensive recovery above flashy skills
+sub_skill_target: "60–90 IF audit data supports; not a quota"

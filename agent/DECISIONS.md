@@ -1011,3 +1011,13 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   (chống leakage); (e) chỉ Sếp promote.
 - Lan lane hiện chạy tự chủ: T-105 (FSM) đang code; T-107/T-108 (infra) queued; T-109/T-110
   queued sau ổn định L3; T-113/T-114 queued sau baseline.
+
+**D-47 (01/11): Consistency Sweep — non-destructive archive + chuẩn hóa state-board.**
+- GPT co-analysis (docs/gpt_consult_consistency_20261101.md): APPROVE dọn dẹp: giữ history,
+  KHÔNG xoá evidence, KHÔNG reuse task-id.
+- 4 tài liệu superseded → docs/archive/SUPERSEDED_* (AOE_NITROGEN, FC_INTELLIGENCE_ROADMAP,
+  gpt_consult_t1r6_fresh45_plan, gpt_consult_arch_20261101).
+- docs/README.md = index canonical/superseded + state-board guidelines (T-102 blocked owner_hold,
+  T-103 blocked rights_unverified; TASKS.json là single source; id bất biến).
+- Dashboard rule: OPEN tasks + last-3-done; RUNNING chỉ khi worker sống + heartbeat.
+- G2 rule: thiếu metric bắt buộc → NOT_MEASURED + INCOMPLETE (không auto-fail, không auto-pass).

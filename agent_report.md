@@ -1,205 +1,193 @@
-# Agent Report — T-109: Demonstration dataset QA + frozen manifest + feature cache (data layer; NO training)
+# Agent Report — T-113: Set-Piece Controller + Attack/Skill planner (deterministic rule layer)
 
-## Status: DONE — implemented + unit-verified (255 tests green: 220 baseline + 35 new) + run on real evidence
+## Status: DONE — implemented + unit-verified (278 tests green: 255 baseline + 23 new) + synthetic dry-run verified
 
-This card builds the frozen data layer T-110 (Temporal GRU-BC) will consume —
-the GPT training consult (`docs/gpt_consult_training_20261101.md`, P0 top-1):
-trustworthy HUMAN demonstration data, session-level split, deterministic
-manifest, and a reusable radar+encoder feature cache. **No training happened.**
-No existing file was touched: both modules are additive, read-only on every
-source dir, and write only their own outputs (`data/manifests/`,
-`data/feature_cache/` when `--out` is given).
+GPT consult `docs/gpt_consult_setpiece_20261102.md` verdict: **CONDITIONAL GO —
+rule layer first**, no training-weight changes. Sếp directive: the bot must take
+its own throw-ins / corners / free kicks instead of idling until the game
+auto-takes them, plus open-play attacking coordination and calibrated shooting.
+
+Scope honoured strictly: **one new module + one new test file + this report**.
+No edits to champion/policy weights, `play_bc_pad`, `play_core`, `radar.py`,
+`phase_skip` (read-only imports elsewhere untouched). No commits, no installs,
+no real game input — FC Online stays observation-only; the module emits
+*decisions*, the pad stays with the caller.
 
 ## Files
 
-- `agent/dataset_qa.py` (new) — discovery + G1-style QA + session split +
-  leakage report + frozen manifest writer + CLI.
-- `agent/feature_cache.py` (new) — per-session `.npz` cache builder
-  (radar features + optional TorchScript encoder embeddings + labels) + CLI.
-- `agent/dataset_qa_test.py` (new, 19 tests), `agent/feature_cache_test.py`
-  (new, 16 tests) — all synthetic, no game/cv2/torch.
+- `agent/setpiece_controller.py` (new) — `SetPieceController` (FSM),
+  `AttackingPlanner`, `ShootingController`, `demo_event_row`, `--demo` CLI.
+  Pure stdlib (same contract as `defense_controller`): no cv2/numpy/torch,
+  clock injected as `now_s`, golden-replayable over `radar.jsonl`.
+- `agent/setpiece_controller_test.py` (new, 23 tests, all synthetic).
 - `agent_report.md` (this file).
 
-`git status` shows only the four `??` agent files plus this report. Generated
-artifacts live in the data checkout: `E:\NitroGen-main\data\manifests\` and
-`E:\NitroGen-main\data\feature_cache\` (untracked `data/`; nothing committed —
-Hermes owns git).
+`git status` shows only the two `??` files plus this report.
+
+## Interface (the whole seam)
+
+    obs = {"ok": bool, "blobs": [{x,y,area,cls,...}], "ball": {"x","y"}|None,
+           "ui": {"throw_in":..,"corner":..,"free_kick":..,"camera_sweep":..},
+           "attack_dir": +1|-1|0, "pitch_gate": bool}
+    dec = ctl.step(obs, now_s) -> {
+        state, phase, action, buttons, hold_ms, aim, reason,
+        phase_confidence, phase_source, phase_timeout, action_already_fired,
+        flags{owner_notification, owner_approval_required, radar_lost,
+              uncalibrated_shot},
+        detail{candidate, plan, phase_duration_ms}}
+
+Button tokens (verified `agent/record_pad.py` BUTTON_MASK_TO_TOKEN, l60-67):
+SOUTH=A pass · EAST=B shoot · WEST=X lob/cross · NORTH=Y through (**unused** —
+no long-throw/cross via Y-hold for the first 2 weeks, per Sếp/GPT).
+
+## FSM
+
+```
+            candidate (>=2 signals)
+        ┌───────────────────────────┐
+        ▼                           │
+   IN_MATCH ──► DETECT ──► PLAN ──► EXECUTE ──► VERIFY ──► COOLDOWN ──► IN_MATCH
+        ▲          │same cand        │armed        │one shot    │resolved
+        │          │x stable_frames  │             │(debounce)  │or timeout>3s
+        │          ▼                 ▼             ▼            ▼
+        │      cand lost/diff   plan computed  action fired   phase_timeout
+        └──────────────────   (per phase)    once, never    +OWNER_NOTIFICATION
+        candidate clears                       twice                    │
+        ambiguity / weak-signal dwell >2.5s ──► UNKNOWN_SET_PIECE ───────┘
+                                              (no blind press, notify)
+        radar ok=False any time: DETECT/PLAN/EXECUTE/VERIFY → park,
+        sustained loss >2s mid-episode → OWNER_NOTIFICATION, timeout → COOLDOWN
+```
+
+`state` in a decision = the state that handled that frame; transitions apply to
+the next call. `action_already_fired` + COOLDOWN make double-press impossible
+by construction (debounce is a state property, not a timer hack).
+
+## Phase detection — signals available in radar.jsonl today
+
+radar.jsonl rows carry `{i, t, ok, n, blobs[{x,y,area,r,g,b,cls}]}` — **no ball
+column**, so the module derives its own stateless pick from blobs (a documented
+port of `radar.pick_ball`'s per-frame bands; `BallPicker` is deliberately NOT
+used — its ≥3-frame static rejection drops exactly the parked set-piece ball).
+
+| derived signal (in-module) | rule |
+|---|---|
+| `ball_on_touchline` | ball y within `touchline_eps` (0.06) of 0/1, excluding corner zone |
+| `ball_near_corner` | touchline AND x within `corner_x_eps` (0.08) of a goal line |
+| `ball_stationary` | ball present + spread ≤ 0.01 over last 3 picks |
+| `open_field` | not touchline/corner, not centre spot (0.08), not goal-box strip |
+| `pitch_geometry_confidence` | 0.5 + 0.2·(own≥5) + 0.15·(opp≥3) + 0.15·ball → 0.5–1.0 |
+| `phase_duration_ms` | exported in `detail` since candidate first seen |
+
+UI/notes cues (`ui.throw_in/corner/free_kick` from overlays like "bỏ qua")
+count as the second independent family; `camera_sweep` is supporting only and
+never counted. Acceptance = **≥2 independent signals AND ≥3 consecutive frames
+of the same candidate** (`min_signals`, `stable_frames`). Two candidates
+accepted at once → ambiguous → fail closed to `UNKNOWN_SET_PIECE`; a lone
+1-signal or ambiguous dwell >2.5 s → `UNKNOWN_SET_PIECE` + `OWNER_NOTIFICATION`
+(GPT p15: no blind backup action).
+
+## Per-set-piece policy
+
+| phase | rule |
+|---|---|
+| THROW_IN | `_pick_teammate` scores own blobs: inwardness (toward centre) + opp clearance − pass distance; SOUTH tap aimed at winner. NORTH long-throw disabled. |
+| CORNER | default **short** SOUTH to the safest nearby man. WEST cross only when `cross_mapping_verified` AND an own blob sits in the attacking box AND no opp within `box_guard_eps` — the fixed 2–4 s trigger is rejected (GPT). Defensive-half corner + known attack_dir → park (not ours). |
+| FREE_KICK | dist_to_goal ≤ `fk_shoot_dist` (**0.22 heuristic, experimental**) AND `geo ≥ 0.8` AND attack_dir known AND shot cone ≤ 40° AND calibrated shooter → EAST shoot with `hold_for(dist, angle)`. Any verification leg fails → short SOUTH; uncalibrated shooter → short pass + `uncalibrated_shot` flag. |
+
+Safety gates everywhere: any planned `hold_ms > hold_approve_ms` (2 s) →
+blocked, `owner_approval_required`, straight to COOLDOWN. `park` = empty
+buttons (radar lost, defensive corner, no receiver, unknown phase).
+
+## AttackingPlanner (P1, same module — advisory only)
+
+`plan(obs) -> {zone, action, target, aim, lane_risk, sequence, hold_ms, reason}`.
+Zones by progress toward `attack_dir`: BUILD_UP <0.33 · MIDFIELD <0.66 ·
+FINAL_THIRD <0.88 · BOX ≥0.88. Forward passes need point-to-segment clearance
+≥ `lane_eps` (0.05) from every opp blob — **no pass through an opponent just
+because it's short**. BOX + calibrated shooter → `box_shot` suggestion;
+wide + box receiver + verified cross mapping → advisory `["PASS","RUN","CROSS"]`
+(possession re-confirm between steps is the caller's job, GPT p9).
+
+## ShootingController — hold_ms ↔ power
+
+`ShootingController({200:0.2, 600:0.5, 1200:0.8, 1800:1.0})`: linear
+interpolation both directions; `<2` table points → `calibrated=False` →
+`hold_for` returns None and every shot path falls back to pass. The old
+hard-coded 0.8–1.2 s band is gone: `required_power(dist, angle)` is a labelled
+placeholder demand curve until Open Soccer calibration runs replace the table.
+
+## Human-demo schema (mini-DAgger, GPT p11-12)
+
+`demo_event_row(pre_state, human_action, duration_ms, outcome, phase_label,
+phase_confidence, session_id, source="human")` → schema-v1 row.
+`source="human"` → `ground_truth=True`; `source="bot"` → `diagnostic_only=True,
+ground_truth=False` (bot actions are diagnostics, never labels). Budget target:
+`DEMO_TARGET_RANGE = (30, 50)` human events per type, success + failure.
+
+## Synthetic demo (dry-run — no real input)
+
+    E:/NitroGen-main/.venv/Scripts/python.exe -m agent.setpiece_controller --demo
+
+walks 4 scripted scenes. Excerpt (full run verified):
+
+    === THROW_IN ===        t=0.4 EXECUTE  action=short_pass buttons=['SOUTH'] hold=120 aim=(-0.13, 0.99)
+    === CORNER(short) ===   t=0.4 EXECUTE  action=short_pass buttons=['SOUTH']            # cross locked out
+    === FREE_KICK(<22m) === t=0.4 EXECUTE  action=shoot      buttons=['EAST'] hold=997    # from calibration
+    === AMBIGUOUS ===       t=2.8 DETECT   phase=UNKNOWN_SET_PIECE flags=owner_notification   # never presses
+
+## Test map (spec → test)
+
+| spec point | test |
+|---|---|
+| THROW_IN safe candidate (inward, low pressure, SOUTH) | `test_throw_in_safe_candidate` |
+| ≥2 independent signals required | `test_throw_in_requires_two_signals` |
+| ≥N stable frames before action | `test_stable_frames_required` |
+| CORNER defaults short, no cross unverified | `test_corner_defaults_short` |
+| cross only with verified mapping + receiver + space | `test_corner_cross_when_verified` |
+| FK >22m → short pass | `test_free_kick_far_short_pass` |
+| FK <22m goal unverified → short pass | `test_free_kick_close_unverified_short_pass` |
+| FK <22m verified → calibrated EAST shot | `test_free_kick_close_verified_shoots` |
+| uncalibrated shooter → fallback + flag | `test_free_kick_uncalibrated_shooter_short_pass` |
+| phase ambiguity → NO input | `test_phase_ambiguity_no_input` |
+| radar loss mid-episode → park + notify | `test_radar_loss_during_verify_parks` |
+| debounce: exactly one press | `test_debounce_no_double_press` |
+| cooldown prevents refire, re-arms after | `test_cooldown_prevents_refire` |
+| >3s phase timeout → OWNER_NOTIFICATION, no retry | `test_phase_timeout_owner_notification` |
+| weak-signal dwell → UNKNOWN + notify, no blind press | `test_unknown_setpiece_dwell_notifies` |
+| hold >2s → OWNER_APPROVAL, never pressed | `test_hold_over_limit_requires_approval` |
+| attacking zones BUILD_UP→BOX (+mirror) | `test_zones` |
+| no pass through an opponent | `test_no_pass_through_opponent` |
+| shooting calibration interpolate / refuse | `test_calibrated_interpolates`, `test_uncalibrated_refuses` |
+| mini-DAgger schema + bot≠ground truth | `test_demo_event_schema` |
+| exported decision schema | `test_decision_schema` |
+| module-internal ball pick (radar.jsonl rows) | `test_ball_derived_from_blobs` |
 
 ## Commands
 
-    python -m agent.dataset_qa [--root R] [--json out.json] [--no-manifest]
-    python -m agent.feature_cache [--root R] [--manifest M] [--out DIR]
-                                  [--bot-rounds dir...] [--sessions dir...]
-                                  [--encoder auto|none|path.pt] [--force]
-
-    .venv/Scripts/python.exe -m unittest agent.dataset_qa_test agent.feature_cache_test -v
-    .venv/Scripts/python.exe -m unittest discover -s agent -p "*_test.py"   # 255 total
-
-## Sessions found (ledger → `E:\NitroGen-main\out\fc\ledger.jsonl`)
-
-Discovery is **reuse-by-IMPORT of `auto_train.read_ledger` +
-`auto_train.human_train_sessions`** (decision taken in-card: importing the same
-resolution can never drift from the trainer's own definition). The D-018 VALID
-human set resolved to **3 sessions**:
-
-| session_id | episode_type | label_source | frames | duration | QA verdict |
-|---|---|---|---|---|---|
-| `session1` | human_demo | HUMAN | 10,597 | 897.69 s | **PASS** |
-| `session2` | human_demo | HUMAN | 2,573 | 221.92 s | **PASS** (holdout) |
-| `run_20261101_humandemo1_kb2` | human_demo | HUMAN | 17,371 | 1199.92 s | **PASS** (val) |
-
-`session3` (`human_correction`, 50,622f) is correctly **excluded**: its ledger
-state is INVALID, so `human_train_sessions` never returns it. Bot rounds are
-not human sessions — they are discovered separately for caching only.
-
-QA details per session: schema OK (dataset contract `{t,file}` + `keys`/`buttons`
-list), timestamps monotonic, no aux-clock mismatch, frame indices complete (no
-missing/duplicate `i`), pad owners ≤1, T-106 tracker contract satisfied (no
-tracker-bearing rows), all label rows have JPEGs. `radar_coverage` =
-NOT_MEASURED for all three — no `radar.jsonl` was logged (features extract from
-`frames/` instead), reported not failed.
-
-## Split (session-level only; frame-random is rejected by `check_split_spec`)
-
-    train   = ['session1']                      1 ep, 10,597 f,  897.69 s
-    val     = ['run_20261101_humandemo1_kb2']   1 ep, 17,371 f, 1199.92 s
-    holdout = ['session2']                      1 ep,  2,573 f,  221.92 s
-
-Convention (documented here and in the manifest `split.rule`): **holdout** =
-`out/fc/bc/holdout.json` (the replay_buffer/auto_train lock — resolved, *not*
-null: `["session2"]`, locked 2026-10-22 as "newest VALID human session" at the
-time). **val** = the newest VALID non-holdout session by ledger `checked`
-(`kb2`, 2026-11-01). **train** = the rest. Holdout is never touched for train
-**or** early stopping — `feature_cache` doesn't even build a cache for it
-(manifest-driven runs select train+val only).
-
-**Leakage: PASS, 0 findings** — no session in two splits, no two ledger ids
-sharing one dir, no identical frame bytes (per-frame sha256) across split
-boundaries. Frame-random split specs are rejected outright.
-
-## Frozen manifest
-
-`E:\NitroGen-main\data\manifests\train_manifest_20261102.json` (4,733 B)
-
-- **file sha256:** `c434da7b3ca95237598b24574dda0a913f4c59dc8b923f03d649150768d8ba0d`
-- `feature_schema_hash` `aa4893b9d53d64bc`, `encoder_hash`
-  `9557da8697ff15db91aa2ab68dfb24547465d6c037c8b1914c3aa6a174a72410`
-  (= sha256 of `out/fc/bc/policy_s3.pt`, resolved via `champion.json`),
-  `normalizer_version` `raw_v1`, `schema_version` 1.
-- Per session: `id`, `dir`, `split`, `label_source`, `frames`/`episodes`/
-  `duration_s`, `usable_for`, `checked`, `qa.verdict`+reasons, sha256 of every
-  record source file, and `frames_files.merkle_sha256` (root over every frame's
-  sha256 — the per-frame hashes feed leakage detection; the merkle root keeps
-  the manifest a readable fingerprint).
-- Deterministic: same inputs → identical bytes; `created_at` is the only
-  clock-derived field and is injectable (test-verified).
-
-## Feature cache (built on real evidence)
-
-`feature_schema_hash=aa4893b9d53d64bc` = schema_v1 {26 radar features, picker
-`ballpicker`, stack 3, `squash-256x256-rgb/255`, torchscript-backbone dim 512}.
-Encoder = TorchScript `policy_s3.pt` (ResNet-18, stack-3) → `emb` (N,512),
-frozen — same stacked input the policy consumed. Radar features re-derive
-`agent/radar.py extract()` on the saved frames (the exact pixels the policy
-saw), velocities from consecutive processed rows.
-
-Each `.npz` carries `_meta` (JSON: `session_id`, `created_at`,
-`feature_schema_hash`, `encoder_hash`, `normalizer_version`, `source_sha256`,
-`label_source`, `frames`, `emb_dim`, `stack`) + arrays `radar_feat` (N,26),
-`emb` (N,512), `labels_buttons` (N,21), `labels_axes` (N,4 = lx,ly,lt,rt),
-`t`, `i`, `files`. Reuse requires **all** hashes to match — verified on real
-data both ways: rerun REUSED every cache; `--encoder none` changed the schema
-hash and the caches rebuilt instead of trusting stale bytes.
-
-| cache | frames | emb | size | sha256 (prefix) |
-|---|---|---|---|---|
-| `data/feature_cache/human/session1.npz` | 10,597 | 512 | 19.5 MB | `7ce366f05d1ef6e2…` |
-| `data/feature_cache/human/run_20261101_humandemo1_kb2.npz` | 17,371 | 512 | 30.9 MB | `3cc68472f3330299…` |
-
-Bot rounds — **16 caches under `data/feature_cache/bot/`** (`label_source =
-bot_observation`, separate path by construction; never BC labels, D-44):
-`bot_round_auto_run_{1..5}` (4,754/4,375/5,031/5,686/6,106 f),
-`bot_round_T106_{standby,wait1}` (13,464/2,889 f), `bot_round_v4_r{1..4}`
-(8,566/5,829/8,839/5,352 f), `bot_round_v5_r{1..5}` (8,059/8,656/8,746/3,871/
-6,121 f) — all with `emb` 512. sha256 prefixes in `agent_logs/feature_cache_report.json`.
-
-## T-110 consumption (exact flags)
-
-    # 1) freeze/verify the data layer (idempotent; REUSED on matching hashes)
-    python -m agent.dataset_qa --root E:/NitroGen-main
-    python -m agent.feature_cache --root E:/NitroGen-main \
-        --manifest E:/NitroGen-main/data/manifests/train_manifest_20261102.json \
-        --out E:/NitroGen-main/data/feature_cache
-
-    # 2) GRU-BC train loop — train/val ONLY; never read holdout, never read bot/
-    import json, numpy as np
-    m = json.load(open("data/manifests/train_manifest_20261102.json"))
-    for e in m["sessions"]:
-        if e["split"] not in ("train", "val"):
-            continue                                    # holdout sealed
-        z = np.load(f"data/feature_cache/human/{e['id']}.npz")
-        X    = np.concatenate([z["emb"], z["radar_feat"]], axis=1)  # (N, 538)
-        Y_bt = z["labels_buttons"]   # (N, 21)   Y_ax = z["labels_axes"]  # (N, 4)
-    # normalizer stats: compute on the TRAIN concat only (cache is raw_v1);
-    # encoder frozen -> GRU head only (hidden 128, 2 layers, windows 16-32,
-    # masked loss, truncated BPTT per GPT spec).
-
-Guardrails: `split.holdout_sessions` is never an input; `data/feature_cache/bot/`
-is never an input; a session id is a window boundary (windows never cross
-sessions — same clamp as `train_bc`); any encoder/preprocessing change mints a
-new `feature_schema_hash`/`encoder_hash` → rebuild caches before training.
-
-## Test counts (exact commands run)
-
-    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest agent.dataset_qa_test agent.feature_cache_test
-      → Ran 35 tests — OK
+    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest agent.setpiece_controller_test -v
+      → Ran 23 tests — OK
     E:/NitroGen-main/.venv/Scripts/python.exe -m unittest discover -s agent -p "*_test.py"
-      → Ran 255 tests — OK (skipped=7). 220 baseline + 35 new, 0 regressions.
-
-Spec → test mapping: discovery happy path + correction-without-train exclusion
-(`TestDiscovery`), val/holdout exclusion from train + newest-is-holdout fallback
-(`TestSplitsAndLeakage`), frame-random prohibition + dup-frame/shared-dir
-leakage (`TestSplitsAndLeakage`) + T-107 G1 reuse on episode dirs
-(`test_episode_jsonl_runs_t107_g1`),
-label tagging (`test_label_source_tagging`, `test_label_source_and_labels_alignment`),
-cache metadata completeness (`test_metadata_completeness`), encoder/schema/source
-invalidation (`TestInvalidation` ×4), bot-cache path isolation
-(`test_bot_round_cache_separate_path`), monotonic violation → FAIL
-(`test_monotonic_violation_fails`), pad owner >1 → FAIL
-(`test_pad_owner_multi_fails`), deterministic manifest sha
-(`test_manifest_deterministic` + `test_manifest_source_sha256_changes_with_content`),
-plus schema/tracker/frame-gap/missing-frame failures, embedding alignment with
-train_bc session-start clamp, and end-to-end audit (`test_audit_full_pipeline`).
+      → Ran 278 tests — OK (skipped=7). 255 baseline + 23 new, 0 regressions.
+      (ticket said "baseline 220 → ≥232"; T-109 merged +35 in between, so the
+      real baseline was 255 → 278 ≥ 267 satisfies the ≥+12 intent.)
 
 ## Assumptions / design choices (documented, open to review)
 
-- **Reuse-by-import, both directions.** Discovery imports `auto_train`'s own
-  resolution; QA calls `round_evaluator`'s `evaluate_round()` verbatim for
-  `episode.jsonl` dirs and its helpers/thresholds (`_load_jsonl`,
-  `_monotonic_regressions`, `_clock_offset`, `_find_stdout_logs`,
-  `TRACKER_RECORD_KEYS`, `MONO_EPS_S`/`SAME_CLOCK_WARN_S`/`GAP_WARN_S`) for
-  `dataset.jsonl` dirs — the T-107 checks are called, never re-implemented.
-- **Human schema ≠ episode schema.** Recorder rows carry `keys[]`/`file`, not
-  `gate`/`lat_ms`; the dataset contract (`{t:num, file:str}` + a label list)
-  uses T-107's `missing:`/`type:` reporting convention.
-- **`episode.jsonl` present ⇒ T-107 G1 verbatim** — bot rounds QA'd by the
-  evaluator itself; human `dataset.jsonl` dirs get the same checks through the
-  same helpers. Missing/duplicate frame `i` = FAIL (holes in evidence);
-  dt gaps > `GAP_WARN_S` reported, not failed (runner pauses on focus loss).
-- **Holdout resolved, not null** — `bc/holdout.json` is replay_buffer's lock;
-  the manifest carries the resolution rule in `split.rule`.
-- **`label_source` never merged** — travels ledger row → QA → manifest entry →
-  cache `_meta`; `bot_observation` is forced onto every `--bot-rounds` target.
-- **One recording = one episode** — no in-session episode boundaries are
-  recorded, so `episodes=1` per session.
-- **Cache validity = conjunctive hashes** (`session_id` ∧ `feature_schema_hash`
-  ∧ `encoder_hash` ∧ `source_sha256` ∧ `normalizer_version`); the picker choice
-  (`ballpicker`) is pinned inside the schema hash so a radar-policy change
-  invalidates everything.
-- **Embedding input = train_bc parity** — stack=3 RGB/255, session-start clamp
-  repeats the row's own frame (`j = i`), never crosses session boundaries;
-  streaming ring buffer bounds memory to `batch + stack` frames.
-- **`--encoder none` / unresolvable champion** → caches build radar-only and
-  carry `encoder_hash=null`; embeddings absent, `emb_dim=null`.
-- **Read-only sources** — QA and caching never write into session/round dirs;
-  outputs land only in `data/manifests/`, `--out` dirs, or the named defaults.
+- **Ball pick inside the module**: radar.jsonl has no ball column and
+  `BallPicker` rejects ≥3-frame-static positions (the parked set-piece ball) —
+  so `_derive_ball` ports `pick_ball`'s stateless bands only.
+- **Corner zone outranks touchline**: a ball in the corner strip never counts
+  as `radar:touchline`; throw-in and corner can't both be radar-true —
+  ambiguity then only arises from contradictory UI, which correctly fails closed.
+- **`weak` dwell only counts when nothing is accepted**: an accepted candidate
+  with a leftover 1-signal vote elsewhere doesn't false-trigger UNKNOWN.
+- **Defensive corner**: with a known `attack_dir`, a corner on the wrong half →
+  `park` (not ours to take). Unknown direction → short pass only, never cross.
+- **FK verification is conjunctive**: distance + geometry confidence + known
+  attack direction + shot cone + calibration — all five, else short pass.
+- **`ours` obs hint is not required**: detection is geometry+cues only; whose
+  throw-in it is cannot be told from radar — flagged as the top open question
+  for the caller wiring (a possession/arrow UI cue would close it).
+- **Curriculum/GRU-BC deferred to T-110** per consult §5; this layer is the
+  deterministic owner of input during verified phases only.

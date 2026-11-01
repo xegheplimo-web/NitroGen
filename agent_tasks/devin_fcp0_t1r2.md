@@ -31,10 +31,15 @@
 - Chỉ dùng: đọc/ghi file trong repo + chạy lệnh ./.venv/Scripts/python.exe + git trong repo.
 
 ## 3. Việc cần làm (TDD — test RED trước, code sau)
-1. **Audit FAIL_L3** (offline): với 6 responded records (press: t10,t38,t40,t41; control: t6,t33):
-   khớp PNG pair → phân loại switch thật / mơ hồ; tính radar context lúc t_cmd
-   (ball half, dist(marker,ball)) từ radar rows trong evidence dir → trả lời giả thuyết (a) bằng số.
-   Viết agent_logs/t1_fail_l3_audit.md.
+**0. TRẠNG THÁI HIỆN TẠI (session 2 — session 1 đã xong phần audit):**
+- `agent_logs/t1_fail_l3_audit.md` ĐÃ TỒN TẠI + ĐÃ COMMIT (0436ccf) — ĐỌNG, KHÔNG viết lại.
+- Kết luận audit: 6/6 responded là real cursor rebinds; pick_ball lock static pitch-mark artifacts
+  (0.4742, 0.1162 bit-identical 20/45 crops + (0.4742, 0.107) ×388 trong s3dc1 radar.jsonl);
+  hypothesis (a) REFUTED (0/45 ATTACK); ~10/45 frozen radar scenes; recommendation
+  `--condition defense --alt-button RB` + kb monitor.
+- Session 1 dừng TRƯỚC khi viết code. Nhiệm vụ session 2: CHỈ code phase — bắt đầu từ RED tests.
+
+1. **T1-r2 code (từ đây):**
 2. **--condition defense** (flag mới): trước mỗi press trial, đọc radar window hiện tại; chỉ press khi
    ball ở nửa sân nhà + dist(marker, ball) > 0.15 (heuristic own-goal đã có trong phase_button_stats.py).
    Chờ tối đa 10s/trial cho context; quá hạn → skip trial (ghi skip_reason). Ghi defense_context vào record.

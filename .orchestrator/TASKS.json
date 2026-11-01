@@ -96,11 +96,13 @@
    "id": "T-105",
    "title": "Matchmaker FSM safe (match supply власний)",
    "priority": "P0",
-   "status": "blocked",
+   "status": "done",
    "assignee": "devin",
    "blocked_reason": "START-dependent transitions require Sếp approval (OWNER_APPROVAL_REQUIRED per GPT spec); dispatch after T-106 lands + Sếp decision on START lane",
    "spec": "FSM MENU->MATCH_SETUP->MATCHMAKING->LOADING->IN_MATCH->MATCH_END->RECOVERY; hysteresis+allowlist+fail-closed; single controller owner preflight",
-   "card": "pending"
+   "card": "pending",
+   "summary": "Merged 1d2af47: matchmaker_fsm.py 7-state (MENU→…→RECOVERY), B allowlist per match-context, fail-closed PARKED (0 disallowed presses), hysteresis, watchdog ≤3, clock fix + counter reset fix; 175 unittest OK (+23).",
+   "result": "999083d (worktree) -> merge 1d2af47 on main"
   },
   {
    "id": "T-107",

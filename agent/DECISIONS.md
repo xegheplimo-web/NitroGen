@@ -1035,3 +1035,11 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - Human demo target 30-50 events/loại (mini-DAgger, active-learning trên corner/free-kick/pressing
   throw-in); bot self-play chỉ là diagnostic.
 - T-115 renumbered (id collision), T-113 set-piece queue sau T-109/T-110.
+
+**D-50 (02/11): Data-collection mode (Sếp: "tạm dừng, mình đi thu thập dữ liệu về đã").**
+- GPU training (T-110 real run) HOLD; bot supervisor stopped (overnight STOP file + play_bc_pad
+  python processes killed, game left for Sếp to play).
+- Collection path = T-116 pilot_recorder only (episode_type=human_pilot, label_source=HUMAN,
+  QA gate exit-4). Commands in docs/PILOT_RUNBOOK.md.
+- Resume condition: Sếp finishes pilot sessions; then T-110 GPU campaign runs (session1 train,
+  kb2 val, hold-once holdout), benchmark vs champion, promotion per Unified Policy §6.

@@ -151,11 +151,13 @@
    "id": "T-113",
    "title": "Smart player selection + predictive interception",
    "priority": "P1",
-   "status": "in_progress",
+   "status": "done",
    "assignee": "devin",
    "spec": "Skill P0: chọn cầu thủ có xác suất cắt bóng cao nhất (predictive interception model, ball-vel 2D + time-to-intercept); xác minh switch qua T-106 tracker evidence trước khi nhận là thành công.",
    "created_by": "hermes (Sếp proposal)",
-   "dispatch_note": "Dispatched proc_779cf4f1ae79 worktree task/T-113 (card _prompts/T-113.md) — SetPieceController FSM + phase-detect radar-augmented + AttackingPlanner + ShootingController (hold calibration); deterministic rule layer per GPT conditional GO."
+   "dispatch_note": "Dispatched proc_779cf4f1ae79 worktree task/T-113 (card _prompts/T-113.md) — SetPieceController FSM + phase-detect radar-augmented + AttackingPlanner + ShootingController (hold calibration); deterministic rule layer per GPT conditional GO.",
+   "summary": "Merged b508bac (fe0d563 main): SetPieceController FSM DETECT->PLAN->EXECUTE->VERIFY->COOLDOWN->IN_MATCH; phase detect >=2 signals + >=3 frames stable; camera_sweep never counts; fail-closed UNKNOWN_SET_PIECE -> OWNER_NOTIFICATION; BallPicker stateless blob pick (radar.jsonl has no ball col); corner geometry suppresses touchline (throw-in/corner cannot both radar-true); hold_ms injectable calibration, uncalibrated -> short pass + flag; hold>2s -> owner_approval_required never pressed; open flag: our-vs-their throw-in needs possession UI cue.",
+   "result": "b508bac -> merge fe0d563; 278 tests OK (+23)."
   },
   {
    "id": "T-114",

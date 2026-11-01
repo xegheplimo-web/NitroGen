@@ -735,3 +735,26 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   (ball.x velocity trong window — chỉ press khi ball đang di chuyển về own goal),
   (3) tăng reps ≥ 30 cho statistical power.
 
+
+## D-36 — T1-r5 thiết kế: moving-ball AND-gate (01/11 17:00)
+
+- **Bối cảnh:** T1-r2/3/4 đều FAIL_L3, delta ~+1.8%. Hold=200 consistently mạnh nhất
+  (36.8% → 20.0% → 22.2% qua 3 runs). T1-r4 danger-zone gate hoạt động đúng
+  (7/9 skips legitimate) nhưng chưa tách được press vs control.
+- **Hypothesis:** tín hiệu press còn loãng vì gate bắt cả ball đang đứng yên
+  (artifact/dead-ball) — lúc đó switch cursor không tạo visible jump nào.
+- **Thiết kế T1-r5:** (1) hold=200 ONLY; (2) `--min-ball-velocity 0.05` — ball.x
+  p90-p10 range trong window (10 samples, ~0.8s) phải > 0.05 radar-frac để pass;
+  (3) reps=30 cho statistical power. AND-combined với ball_zone_x_max=0.35.
+- **Implementation:** `defense_context()` thêm param `min_ball_velocity`;
+  `ball_x_range` = p90-p10 của ball.x (robust với single-frame outliers, cần
+  >=5 samples); reject reason="ball_static". Refactor elif → AND-gate: cả 2
+  check độc lập, chỉ `ok=True` khi zone_ok AND motion_ok.
+- **Verification:** 118/118 unittest PASS (sau khi fix env leak — subprocess
+  phải pass env=env sạch PYTHONPATH, nếu không numpy cp314 của Hermes shadow
+  numpy cp312 của venv → 2 test module import fail). Sanity test 5/5:
+  zone-only ok / motion-static reject / both ok / def-nozone reject
+  ball_not_in_danger_zone / both-static reject ball_static.
+- **Lưu ý test:** sample "outside zone" phải nằm trong DEFENSE phase (x<0.5);
+  nếu x>0.5 thì reject bằng attack_phase trước khi chạm zone check.
+

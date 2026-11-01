@@ -162,7 +162,7 @@ def _med(vals):
 
 
 def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
-                    ball_zone_x_max=1.0):
+                    ball_zone_x_max=1.0, min_ball_velocity=0.0):
     """--condition defense gate evaluated on the current radar window (T1-r2).
 
     samples: [{"t","ok","marker","ball","own": [{"x","y"}...]}]. A sample is
@@ -183,6 +183,12 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
     narrows the gate from generic DEFENSE to a genuine threat moment; T1-r3
     showed press rate 20% vs control 18.2% because the generic gate fires on
     low-urgency moments where a switch is unlikely to be picked up by L3.
+
+    T1-r5 (moving-ball refinement, D-36): optional min_ball_velocity —
+    ball.x range across the window must exceed this (radar-frac) to pass the
+    gate. Reject reason = "ball_static". Filters out dead-ball / artifact
+    moments where a press is unlikely to trigger a visible switch. Uses the
+    p90-p10 range of ball.x (robust to single-frame outliers).
     """
     lo, hi = t_now + win[0], t_now + win[1]
     valid = [s for s in (samples or ())
@@ -190,7 +196,7 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
              and s.get("marker") and s.get("ball") and s.get("own")]
     out = {"ok": False, "phase": "UNKNOWN", "goal_side": None,
            "dist_marker_ball": None, "ball": None, "marker": None,
-           "n": len(valid), "reason": None}
+           "n": len(valid), "reason": None, "ball_x_range": None}
     if not valid:
         out["reason"] = "no_valid_radar"
         return out
@@ -201,24 +207,41 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
           "y": round(_med(s["marker"]["y"] for s in valid), 4)}
     phase = phase_of(ball, side)
     dist = _dist(mk, ball)
+    # T1-r5: ball.x velocity via p90-p10 range across window
+    bx_sorted = sorted(s["ball"]["x"] for s in valid if s.get("ball"))
+    if len(bx_sorted) >= 5:
+        p10_idx = int(0.1 * (len(bx_sorted) - 1))
+        p90_idx = int(0.9 * (len(bx_sorted) - 1))
+        bx_range = round(bx_sorted[p90_idx] - bx_sorted[p10_idx], 4)
+    else:
+        bx_range = None
     out.update(phase=phase, goal_side=side, ball=ball, marker=mk,
-               dist_marker_ball=dist)
+               dist_marker_ball=dist, ball_x_range=bx_range)
     if phase == "ATTACK":
         out["reason"] = "attack_phase"
     elif phase != "DEFENSE":
         out["reason"] = "unknown_phase"
     elif dist <= min_dist:
         out["reason"] = "marker_on_ball"
-    elif ball_zone_x_max < 1.0 and ball is not None:
-        # T1-r4: ball must be deep in own half (danger zone) to justify press
-        if side == "left" and ball["x"] > ball_zone_x_max:
-            out["reason"] = "ball_not_in_danger_zone"
-        elif side == "right" and ball["x"] < (1.0 - ball_zone_x_max):
-            out["reason"] = "ball_not_in_danger_zone"
-        else:
-            out.update(ok=True, reason="ok")
     else:
-        out.update(ok=True, reason="ok")
+        # T1-r4 + T1-r5 AND-combined gate (D-36): both must pass if both set.
+        zone_ok = True
+        if ball_zone_x_max < 1.0 and ball is not None:
+            # T1-r4: ball must be deep in own half (danger zone) to justify press
+            if side == "left" and ball["x"] > ball_zone_x_max:
+                out["reason"] = "ball_not_in_danger_zone"
+                zone_ok = False
+            elif side == "right" and ball["x"] < (1.0 - ball_zone_x_max):
+                out["reason"] = "ball_not_in_danger_zone"
+                zone_ok = False
+        motion_ok = True
+        if min_ball_velocity > 0.0 and bx_range is not None:
+            # T1-r5: ball must be moving across window (p90-p10 range)
+            if bx_range < min_ball_velocity:
+                out["reason"] = "ball_static"
+                motion_ok = False
+        if zone_ok and motion_ok:
+            out.update(ok=True, reason="ok")
     return out
 
 
@@ -535,6 +558,11 @@ def main() -> int:
                          "(0..0.5) of the own goal line on the x-axis to pass the "
                          "defense gate. Default 1.0 = no zone restriction. Set to "
                          "e.g. 0.35 to require ball deep in own half (danger zone).")
+    ap.add_argument("--min-ball-velocity", type=float, default=0.0,
+                    help="T1-r5 moving-ball: ball.x range (p90-p10) across the window "
+                         "must exceed this (radar-frac) to pass the gate. Default 0.0 = "
+                         "no moving-ball check. Set to e.g. 0.05 to require ball moving. "
+                         "AND-combines with --ball-zone-x-max if both are set.")
     ap.add_argument("--alt-button", choices=sorted(BUTTON_BY_NAME), default=None,
                     help="also probe this shoulder button through the same L3 eval "
                          "(T1-r2: separate rate in the report)")
@@ -708,7 +736,8 @@ def main() -> int:
                         ctx, deadline = None, time.perf_counter() + args.condition_wait
                         while True:
                             ctx = defense_context(samples, time.perf_counter() - t0,
-                                                  ball_zone_x_max=args.ball_zone_x_max)
+                                                  ball_zone_x_max=args.ball_zone_x_max,
+                                                  min_ball_velocity=args.min_ball_velocity)
                             if ctx["ok"] or time.perf_counter() >= deadline:
                                 break
                             _pump(0.1)

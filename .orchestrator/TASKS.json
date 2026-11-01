@@ -144,11 +144,11 @@
    "id": "T-110",
    "title": "Temporal GRU-BC baseline (candidate OFFLINE)",
    "priority": "P0",
-   "status": "todo",
+   "status": "in_progress",
    "assignee": "devin",
    "spec": "docs/gpt_consult_full_model_20261102.md + card _prompts/T-110.md — GRU-128x2 win32 (+16 ablation), BCEWithLogits+SmoothL1 (1.0/0.5), no-op weight 0.35, seeds 42/123/2026, patience 5 max 50, bench vs per-frame BC same protocol; release criteria button_acc>=0.94 macro-F1>=0.75 stick MAE<=0.15; hold-once holdout; switch gate 50 human events; set-piece >=90%/20 per type; promotion via Sếp.",
    "created_by": "hermes (Sếp proposal)",
-   "dispatch_note": "Queued — dispatch after T-116 merge (single Devin lane)."
+   "dispatch_note": "Dispatched proc_a592fc9a619e worktree task/T-110 (card _prompts/T-110.md) — GRU-BC campaign + compare_bench per GPT full-model verdict."
   },
   {
    "id": "T-113",

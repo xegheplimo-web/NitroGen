@@ -994,3 +994,20 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   không phải action issue. r5 responders (jump 0.26-0.65) chứng minh radar pipeline thấy switch NHANH.
 - T-106 dispatch trước T-105 (tracker nhanh, an toàn, chi phí dev nhỏ hơn; T-105 có START-gate
   OWNER_APPROVAL_REQUIRED). T-104 giữ OPEN chờ tracker + đủ match supply.
+
+**D-46 (01/11): Adopt đề xuất "Hybrid Football AI" của Sếp làm lộ trình nâng cấp dài hạn.**
+- Input: Sếp paste đề xuất (composer 15:18) → chuẩn hoá ở docs/roadmap_hybrid_football_ai_20261101.md.
+- Stack chốt: Temporal GRU-BC + Hierarchical Tactical Controller + Predictive Interception
+  + Human Correction (supervised skill curriculum; KHÔNG RL). ACT/GNN/diffusion = chỉ R&D
+  có điều kiện, không đầu tư ngay.
+- Model layer sau T-104 đủ 45 trials + L3 ổn định; giữ visual encoder, thêm GRU nhỏ với
+  radar/active/ball-vel/possession/action-history; chỉ lên Transformer nếu benchmark thắng.
+- Task-id mapping: đề xuất gốc dùng T-105..T-114 → map sang T-109..T-118 (T-105/106 đã xong,
+  T-107/T-108 đã dùng cho infra-conditions). Roadmap file ghi cột mapping đầy đủ.
+- Điều kiện promotion s4: (a) 40-press @100% KHÔNG đủ chứng nhận p≥95% CI một phía 95% →
+  bộ eval độc lập phải được phê duyệt riêng; (b) 45-trial T-104; (c) full-field schema
+  (episode_id, timestamp đồng bộ, radar, active_conf, action_sent, hold_dur, tracking_q,
+  outcome, label_src, fail_reason); (d) dataset split THEO TRẬN/SESSION, không frame-random
+  (chống leakage); (e) chỉ Sếp promote.
+- Lan lane hiện chạy tự chủ: T-105 (FSM) đang code; T-107/T-108 (infra) queued; T-109/T-110
+  queued sau ổn định L3; T-113/T-114 queued sau baseline.

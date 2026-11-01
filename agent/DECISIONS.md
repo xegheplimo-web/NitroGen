@@ -1021,3 +1021,17 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   T-103 blocked rights_unverified; TASKS.json là single source; id bất biến).
 - Dashboard rule: OPEN tasks + last-3-done; RUNNING chỉ khi worker sống + heartbeat.
 - G2 rule: thiếu metric bắt buộc → NOT_MEASURED + INCOMPLETE (không auto-fail, không auto-pass).
+
+**D-48 (02/11): Set-Piece + Attack skills roadmap (Sếp directive + GPT CONDITIONAL GO).**
+- Sếp observed: bot bỏ ném biên/phạt góc/đá phạt — chờ timeout; yêu cầu triển khai phối hợp tấn
+  công + sút; tham khảo GPT.
+- GPT phán (docs/gpt_consult_setpiece_20261102.md): CONDITIONAL GO — deterministic rule layer
+  TRƯỚC (SetPieceController FSM DETECT→PLAN→EXECUTE→VERIFY→COOLDOWN→IN_MATCH), sau đó train
+  GRU-BC; giữ champion + gate. THROW_IN = short pass verified; CORNER = short corner mặc định,
+  cross chỉ khi verify receiver; FREE_KICK <22m = chỉ shoot khi goal+angle verified.
+- Phase-detection bắt buộc ≥2 signals + stable frames; MISSING signals (ball_on_touchline,
+  ball_near_corner, ball_stationary...) phải tính từ radar.jsonl trong module riêng, KHÔNG sửa
+  radar.py (tránh side-effect).
+- Human demo target 30-50 events/loại (mini-DAgger, active-learning trên corner/free-kick/pressing
+  throw-in); bot self-play chỉ là diagnostic.
+- T-115 renumbered (id collision), T-113 set-piece queue sau T-109/T-110.

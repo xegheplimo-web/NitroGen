@@ -843,3 +843,29 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 > (report written 17:17:25; analyzed 18:10 — 45/45 records, PARTIAL L3_partial: LB 200ms defense
 > 4/24 = 16.7% vs control 0/15; L2 ViGEm 0 fail / 0 missing). No open FC background procs remain;
 > watcher idle; fczf alive. Next: T1-r6 design after T-101 unblocks.
+
+
+> **[11-01 18:50] D-41 — T-103 V1 recon: 3 MP4 verified → FCO26_001/002/008; KHÔNG gamepad overlay → IDM route; T-101 bg proc exit 1 (same auth error):**
+
+- **Mapping verified (video_id nằm trong filename + Δ0.9s so catalog):**
+  qB1lC0hPzhU → FCO26_001 (16270.1s vs 16271, 8.09GB); Zf8egPp58g4 → FCO26_002
+  (13315.1s vs 13316, 6.37GB); 7BW7cuVzgXE → **FCO26_008** (437.4s, catalog
+  dur=null, 128MB). **Correction vs draft:** FCO26_009 không tồn tại (entry 9
+  catalog = FCO25_009 FVPL Spring 2025) — clip 3 là FCO26_008 recap T1 4–2 ADJ.
+- **Vision recon 3 samples (s0_30 @~81' FCO26_001, s1_40 @~89' FCO26_002 @60fps;
+  s2_50 @50% FCO26_008 recap @30fps):** tất cả gameplay broadcast — radar bar
+  đáy màn hình, scoreboard góc trên, branding giải đấu; **KHÔNG gamepad overlay
+  trên cả 3** → Type B unavailable → route IDM (Type C, train từ repo gamepad
+  JSONL) là đường duy nhất cho pseudo-actions. Recap 30fps: dùng cho
+  playbook/tactical patterns, không dùng làm nguồn timing chính xác.
+- **Rights gate:** kit `analyze_local_video.py` yêu cầu `--rights`
+  (own_recording | licensed_to_analyze); 3 MP4 là YTSave.to download của
+  broadcast chính thức → cả hai khai báo đều không trung thực → formal kit-run
+  DEFERRED chờ quyết của Sếp; KHÔNG chạy với khai báo sai.
+- **T-101:** bg proc_87a2cba0ef40 (launch-agent.sh devin) exit 1 — log:
+  `Error: Not logged in`. Trùng blocker đã ghi CORRECTION 17:58; T-101 giữ
+  BLOCKED (devin-auth), không launch tự động lần 3 theo kit rule; chờ Sếp chạy
+  `devin.exe auth login`.
+- **Memory:** entry FC-VIDEO-LEARNING-001 chưa ghi được (quota 2,198/2,200,
+  cần ~895 char) — nội dung đã nằm trong D-41 + TASKS.json; chờ Sếp chọn
+  nén/gỡ entry cũ để ghi bản chuẩn.

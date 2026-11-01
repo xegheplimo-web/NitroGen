@@ -624,3 +624,48 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   chậm; fps thấp là do menu-flow giữa trận (v1 chưa nav menu — D-029 P1). Không cần profiler
   per-stage, không cần CUDA Event, không cần tối ưu DXGI/record I/O. Huy động lại ưu tiên cho
   menu navigation + T1-r2.
+
+## D-31 — pick_ball bug xác nhận 2 datasets + T1 FAIL_L3 audit (01/11 15:14)
+
+- **Offline audit `agent_logs/t1_fail_l3_audit.md` (Devin, job T1-r2):** re-ran radar.extract trên
+  90 PNG crops của actuator_test_20261101_143504. Kết quả: **tất cả 6 records responded đều là
+  cursor rebind thật** ('+' teleport onto distinct own dot — không metric false-positive).
+- **pick_ball bug XÁC NHẬN 2 datasets độc lập:** (1) T1-r2 crops — ball candidate (0.4742, 0.1162)
+  bit-identical 20/45 crops ~4 phút, area 5-7 rgb ~143,160,130 = chấm pitch-mark xám; (2) s3dc1
+  radar.jsonl — top repeated coords (0.085, 0.6651) ×1067, (0.1806, 0.5424) ×823, (0.4742, 0.107)
+  ×388 — cùng loại static pitch-mark. Bóng trắng thật (~0.16, 0.52) KHÔNG được pick_ball chọn.
+- **Root cause:** pick_ball heuristic chọn "smallest bright 'own' blob" — chấm pitch-mark xám
+  sáng (area 5-7, min(rgb) ≥ 95) thỏa điều kiện và thắng vì nhỏ hơn bóng thật (area ~8-12).
+- **Hypothesis (a) REFUTED:** 0/45 trials ATTACK (centroid proxy x ≤ 0.52, mean 0.33 — toàn bộ
+  run là sustained defense/set-piece). Presses đã defense-conditioned nhưng rate 13.8% ≈ control
+  14.3% — vì trong sustained defense game auto-switch ĐÃ giữ cầu thủ gần bóng nhất, LB có hoạt
+  động cũng không tạo cursor delta nhìn thấy được. Gate T1-r2 `dist(marker,ball) > 0.15` nhắm
+  đúng điều kiện này.
+- **Radar frozen stretches:** marker coords identical 4 decimals qua consecutive before-PNGs ở
+  trials 2-4 + 22-28 (~10/45) — dead-ball/pause scene, không phải live play.
+- **Recommendation live run T1-r2:** `--condition defense --alt-button RB` + kb monitor ON +
+  user hands off keyboard toàn run.
+- **Hệ quả rộng:** radar.jsonl pick_ball-based metrics của lane 8 (bot eval), DefenseController
+  V1 shadow test, G1 recorder đều chịu cùng lỗi — cần sửa radar.py trong lane riêng sau T1-r2.
+- **Devin session 1 (15:03-15:14):** audit done + EXIT=0 dừng trước RED tests (không error,
+  không timeout) — code phase chuyển session 2.
+
+## D-32 — T1-r2 live verdict: FAIL_L3 nhưng tín hiệu hold=200 (01/11 15:42)
+
+- **Run:** actuator_test.py `--condition defense --alt-button RB --reps 20` (75 trials,
+  15:27:44 → 15:39:35, `out/fc/t1r2_live_defense/`). Bot auto_train dừng trong thời gian
+  test, restart sau (PID 36960).
+- **Verdict FAIL_L3** (pass_min 0.95): press 11/57 = 19.3% vs control 2/14 = 14.3% —
+  Fisher p=0.289, KHÔNG significant overall.
+- **Tín hiệu quan trọng — hold=200 (tap ngắn):** 7/19 = 36.8% vs hold300 2/19 = 10.5%
+  và hold500 2/19 = 10.5% (Fisher hold200-vs-hold300 p=0.053 biên, hold200-vs-control
+  p=0.119 suggestive). LB tap-cycling HOẠT ĐỘNG, hold dài không (game hiểu là gesture khác).
+- **RB alt-button:** 0/5 (alt_matches_background) — RB không phải nút switch player.
+- **L1/L2 sạch** (l2_failures 0, l2_missing 0) — actuator stack đã verify hoàn hảo.
+- **pick_ball artifact xâm phạm 50% trials:** 40/80 records dùng fake ball (0.4742, 0.1162)
+  ×18 + (0.4742, 0.1166) ×10 + (0.1725, 0.5321) ×12 — defense gate dùng tọa độ sai.
+- **Contamination:** 1/75 trial (kb monitor bắt được — Devin session 2 hoạt động đúng).
+- **Kết luận:** LB press cơ chế CÓ hiệu lực ở tap ngắn (hold=200) nhưng bị pick_ball bug
+  + hold dài làm loãng xuống 19.3%. Cần retest với hold=200 ONLY + fix pick_ball (lane riêng).
+- **Roadmap:** (1) fix radar.py pick_ball (D-31 lane, ưu tiên cao), (2) retest T1-r3 với
+  --holds 200 only + fixed pick_ball, (3) G1 recorder card đã viết (devin_fcp0_g1_recorder.md).

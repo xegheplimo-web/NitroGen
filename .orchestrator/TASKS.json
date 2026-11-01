@@ -19,7 +19,7 @@
     {
       "id": "T-101",
       "title": "Independent verification of T1-r5 moving-ball gate verdict",
-      "status": "running",
+      "status": "blocked",
       "priority": "P0",
       "worktree": "T-101",
       "prompts_root": "/mnt/e/NitroGen-main-worktrees/_prompts",
@@ -30,10 +30,7 @@
       "scope": "verify/t1r5_audit.md, verify/t1r5_audit.py, verify/t1r5_result.json",
       "summary": "Re-derive T1-r5 verdict from raw artifacts (records.jsonl + PNGs); flag any discrepancy between orchestrator claims and actual data.",
       "worktree_path": "/mnt/e/NitroGen-main-worktrees/T-101",
-      "launched": "2026-11-01 17:50",
-      "log": "E:/NitroGen-main-worktrees/_logs/T-101-verify.log",
-      "model": "swe-2-max",
-      "timeout_s": 3600
+      "blocked_reason": "devin-auth: Devin CLI not authenticated (credentials.toml stale, mtime 09-25). User must run `devin.exe auth login` — credentials user-owned. Worktree cross-git repair done (relative gitdir, verified 2b22025); card final. No 3rd automated attempt (kit rule)."
     },
     {
       "id": "T-102",
@@ -44,7 +41,7 @@
       "depends_on": [
         "T-101"
       ],
-      "gate": "P0 gamepad fidelity >= 95% (actuator_test press->response; T1-r5 = 16.7% — BLOCKED)",
+      "gate": "P0 gates per FC-SKILL-LIBRARY-001 doc (user paste 16:39, proposed targets, not measured): gamepad fidelity >=95% valid-ops->game-response; switching >=90% correct-player + chasing-loop -50%; basic passing Event F1 >=0.80. Current fidelity: T1-r5 = 16.7% -> BLOCKED.",
       "created": "2026-11-01",
       "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11."
     },

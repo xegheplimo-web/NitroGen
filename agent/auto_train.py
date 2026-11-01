@@ -19,16 +19,24 @@ Trigger gates (ALL must hold):
   2. a VALID human session id not yet in the state file's `trained` list;
   3. that session has actions.frames >= --min-new-frames (don't burn a run on a fragment);
   4. no play_bc_pad process — detection is IMPORTED from agent.bot_ui._scan_external so
-     the proven CIM query is not duplicated here (coupling: bot_ui must stay importable);
+     the proven CIM query is not duplicated here (coupling: bot_ui must stay importable).
+     --allow-bot-concurrent bypasses ONLY this gate and instead requires >=
+     --min-vram-mib free GPU memory (nvidia-smi), so training can share the card with a
+     playing bot without starving it;
   5. no recorder process (record_takeover | record_pad | record_fc);
   6. no train_bc / learning_loop process (no double-training; the learning_loop pattern
      also covers the finalize/replay window before train_bc spawns).
+
+Spawned python children always run with PYTHONPATH/PYTHONHOME stripped (see _child_env):
+an inherited kernel PYTHONPATH shadows the venv numpy with a broken pyd and kills every
+watcher-fired train at `import numpy` (kb3 postmortem).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -143,8 +151,27 @@ def _frames(s: dict) -> int:
     return (s.get("actions") or {}).get("frames", 0)
 
 
+def _vram_free_mib() -> int | None:
+    """Free VRAM (MiB) on the fullest GPU via nvidia-smi; None when it cannot be read —
+    an unreadable probe is treated as 'enough' since --allow-bot-concurrent already
+    accepts sharing the card."""
+    try:
+        cp = subprocess.run(["nvidia-smi", "--query-gpu=memory.free",
+                             "--format=csv,noheader,nounits"],
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if cp.returncode == 0:
+            vals = [int(x) for x in cp.stdout.split() if x.strip().isdigit()]
+            if vals:
+                return min(vals)
+    except Exception:
+        pass
+    return None
+
+
 def evaluate(sessions: list[dict], trained: set[str], min_frames: int,
-             skip_process_checks: bool = False) -> tuple[dict | None, str | None]:
+             skip_process_checks: bool = False, allow_bot_concurrent: bool = False,
+             min_vram_mib: int = 8000) -> tuple[dict | None, str | None]:
     """Return (session_to_train, None) when every gate holds, else (None, skip_reason)."""
     if len(sessions) < 2:
         return None, f"only {len(sessions)} VALID human sessions (need >=2)"
@@ -157,9 +184,15 @@ def evaluate(sessions: list[dict], trained: set[str], min_frames: int,
         return None, f"new session {new[0]['id']} too short ({_frames(new[0])}f < {min_frames}f)"
     if skip_process_checks:
         return cand, None
-    bots = _scan_external()
-    if bots:
-        return None, f"bot running (pid {bots[0]['pid']})"
+    if allow_bot_concurrent:
+        # gate 4 only: the bot may keep playing, but the card must keep head-room
+        free = _vram_free_mib()
+        if free is not None and free < min_vram_mib:
+            return None, f"VRAM free < {min_vram_mib} MiB (bot đang chơi)"
+    else:
+        bots = _scan_external()
+        if bots:
+            return None, f"bot running (pid {bots[0]['pid']})"
     for label, pat in (("recorder", RECORDER_MATCH), ("training", TRAIN_MATCH)):
         hits = _scan_cmdline(pat)
         if hits:
@@ -182,6 +215,17 @@ def _champion_path() -> str:
     return "out/fc/bc/policy_s3.pt"
 
 
+def _child_env() -> dict:
+    """Env for spawned python children: PYTHONPATH/PYTHONHOME dropped so an inherited
+    parent env (e.g. the Hermes kernel terminal) can never shadow the venv's packages —
+    kernel numpy 2.4.3 has a broken pyd that killed every watcher-fired learning_loop at
+    `import numpy` (kb3 postmortem)."""
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    return env
+
+
 def run_loop(session: dict, log_path: Path) -> dict:
     """Invoke learning_loop unmodified, stdout/stderr appended to the watcher log."""
     tag = session["id"]
@@ -193,7 +237,8 @@ def run_loop(session: dict, log_path: Path) -> dict:
     with log_path.open("a", encoding="utf-8") as fh:
         fh.write(f"\n===== {_now()} auto-train -> {' '.join(cmd)}\n")
         try:
-            r = subprocess.run(cmd, cwd=str(REPO), stdout=fh, stderr=subprocess.STDOUT)
+            r = subprocess.run(cmd, cwd=str(REPO), stdout=fh, stderr=subprocess.STDOUT,
+                               env=_child_env())
             rec["exit_code"] = r.returncode
         except Exception as exc:
             fh.write(f"[auto-train] launch failed: {exc}\n")
@@ -218,7 +263,8 @@ def tick(args, say) -> None:
     sessions = human_train_sessions(read_ledger())
     state = load_state(_resolve(args.state))
     cand, why = evaluate(sessions, set(state.get("trained") or []),
-                         args.min_new_frames, args.ignore_process_checks)
+                         args.min_new_frames, args.ignore_process_checks,
+                         args.allow_bot_concurrent, args.min_vram_mib)
     if cand is None:
         say(f"[auto-train] skip: {why}")
         if not args.dry_run and not _resolve(args.state).exists():
@@ -256,6 +302,13 @@ def main() -> int:
     ap.add_argument("--ignore-process-checks", action="store_true",
                     help="diagnostic: skip the bot/recorder/train process gates "
                          "(never used by the scheduled action)")
+    ap.add_argument("--allow-bot-concurrent", action="store_true",
+                    help="bypass ONLY the bot gate (4): a new session may train while "
+                         "play_bc_pad is running, provided nvidia-smi reports >= "
+                         "--min-vram-mib free. Recorder (5) and train (6) gates still "
+                         "apply, so double-training stays impossible.")
+    ap.add_argument("--min-vram-mib", type=int, default=8000,
+                    help="min free GPU memory in MiB required by --allow-bot-concurrent")
     args = ap.parse_args()
 
     def say(msg: str) -> None:

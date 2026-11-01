@@ -3,7 +3,8 @@
 Only human-labelled episodes may enter training — a bot session is evidence for evaluation, never a label
 (see PLAN_CL_V1.md). This script:
 
-  * keeps only sessions whose `verdict.json` says VALID and whose provenance is human_*,
+  * keeps only sessions whose `verdict.json` says VALID and whose provenance is human_* —
+    `run_*` demo dirs count too, but only when their meta.json declares a human episode_type,
   * honours a locked, session-level holdout (`out/fc/bc/holdout.json`) so a checkpoint can never be scored
     on frames it trained on,
   * weights corrections above demos, so a handful of frames that fix a real failure are not drowned out by
@@ -53,6 +54,11 @@ def _episode_type(d: Path, v: dict) -> str:
             return str(json.loads(mf.read_text(encoding="utf-8")).get("episode_type") or "")
         except Exception:
             pass
+    if d.name.startswith("run_"):
+        # run_* episodes (run_<date>_humandemo<n> and live bot runs alike) enter ONLY via
+        # a readable meta.json episode_type above — never via the name heuristic below,
+        # so an un-labelled run_* bot dir can never leak into training labels.
+        return ""
     return "human_demo" if d.name.startswith(("session", "human", "corr")) else ""
 
 

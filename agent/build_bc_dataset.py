@@ -33,6 +33,60 @@ KEY_TO_TOKEN = {
     "KeyE": "RIGHT_TRIGGER",  # VB_AI_RT sprint
 }
 
+# VK code -> action token (record_pad.py KEYBOARD mode writes raw VK codes; Sếp's official table)
+VK_TO_TOKEN = {
+    83: "SOUTH",           # S: chuyền ngắn / đổi cầu thủ
+    68: "EAST",            # D: sút / tắc bóng
+    65: "WEST",            # A: chuyền bổng / tạt / xoạc bóng
+    87: "NORTH",           # W: chọc khe / gọi thủ môn
+    81: "LEFT_SHOULDER",   # Q: kỹ thuật / gọi cầu thủ thứ 2
+    90: "RIGHT_SHOULDER",  # Z: sút xoáy (cứa lòng)
+    67: "LEFT_TRIGGER",    # C: che bóng / kèm người thấp
+    69: "RIGHT_TRIGGER",   # E: chạy nhanh
+    32: "LEFT_TRIGGER",    # SPACE: rê bóng dính chân (giữ LT + stick)
+    16: "RIGHT_SHOULDER",  # SHIFT: skill rê bóng (kỹ thuật đơn giản)
+    160: "RIGHT_SHOULDER", # LSHIFT: same as SHIFT
+    161: "RIGHT_SHOULDER", # RSHIFT: same as SHIFT
+    # X / CAPSLOCK macros (Q+Shift / C+Shift) are deliberately NOT mapped — the bot sends the
+    # original pad combo directly, macros are a keyboard-only convenience (Boss decision 01/11).
+}
+VK_ARROW = {37: "lx-", 39: "lx+", 38: "ly-", 40: "ly+"}  # LEFT/RIGHT/UP/DOWN → left stick
+
+
+def _key_entries(held):
+    """Normalise a frame's `keys` list to (token_set, arrow_set).
+
+    Accepts both legacy key-name strings (record_fc.py) and raw VK codes
+    (record_pad.py KEYBOARD mode). WASD are buttons per the official table —
+    only arrows drive the stick."""
+    tokens, arrows = set(), set()
+    for k in held:
+        if isinstance(k, int):  # VK code from record_pad.py
+            tok = VK_TO_TOKEN.get(k)
+            if tok:
+                tokens.add(tok)
+            elif k in VK_ARROW:
+                arrows.add(VK_ARROW[k])
+        else:  # key name from record_fc.py
+            tok = KEY_TO_TOKEN.get(k)
+            if tok:
+                tokens.add(tok)
+            elif k == "ArrowRight":
+                arrows.add("lx+")
+            elif k == "ArrowLeft":
+                arrows.add("lx-")
+            elif k == "ArrowUp":
+                arrows.add("ly-")
+            elif k == "ArrowDown":
+                arrows.add("ly+")
+    return tokens, arrows
+
+
+def _axes_from_arrows(arrows):
+    lx = 1.0 if "lx+" in arrows else (-1.0 if "lx-" in arrows else 0.0)
+    ly = 1.0 if "ly-" in arrows else (-1.0 if "ly+" in arrows else 0.0)
+    return lx, ly
+
 
 def load_session(sess: Path, stride: int = 1):
     """Read one recorded session into (files, buttons, axes) — no side effects, importable."""
@@ -42,19 +96,21 @@ def load_session(sess: Path, stride: int = 1):
     for r in rows[::stride]:
         held = set(r.get("keys") or [])
         b = np.zeros(len(BUTTON_ACTION_TOKENS), dtype=np.float32)
-        if "buttons" in r:  # gamepad session from record_pad.py: labels are already action tokens
+        if "buttons" in r and not held:  # pure gamepad session: labels are already action tokens
             for tok in r["buttons"]:
                 if tok in idx:
                     b[idx[tok]] = 1.0
             lx = float(r.get("lx") or 0.0)
             ly = float(r.get("ly") or 0.0)
-        else:  # keyboard session from record_fc.py
-            for key in held:
-                token = KEY_TO_TOKEN.get(key)
-                if token and token in idx:
-                    b[idx[token]] = 1.0
-            lx = 1.0 if "ArrowRight" in held else (-1.0 if "ArrowLeft" in held else 0.0)
-            ly = 1.0 if "ArrowUp" in held else (-1.0 if "ArrowDown" in held else 0.0)
+        elif held:  # keyboard session from record_fc.py or record_pad.py KEYBOARD mode
+            tokens, arrows = _key_entries(held)
+            for tok in tokens:
+                if tok in idx:
+                    b[idx[tok]] = 1.0
+            lx, ly = _axes_from_arrows(arrows)
+        else:  # no keys and no buttons: idle frame
+            lx = 0.0
+            ly = 0.0
         files.append(str(sess / r["file"]))
         buttons.append(b)
         axes.append([lx, ly])
@@ -81,19 +137,21 @@ def main() -> int:
         for r in rows[::args.stride]:
             held = set(r.get("keys") or [])
             b = np.zeros(len(BUTTON_ACTION_TOKENS), dtype=np.float32)
-            if "buttons" in r:  # gamepad session from record_pad.py: labels are already action tokens
+            if "buttons" in r and not held:  # pure gamepad session: labels are already action tokens
                 for tok in r["buttons"]:
                     if tok in idx:
                         b[idx[tok]] = 1.0
                 lx = float(r.get("lx") or 0.0)
                 ly = float(r.get("ly") or 0.0)
-            else:  # keyboard session from record_fc.py
-                for key in held:
-                    token = KEY_TO_TOKEN.get(key)
-                    if token and token in idx:
-                        b[idx[token]] = 1.0
-                lx = 1.0 if "ArrowRight" in held else (-1.0 if "ArrowLeft" in held else 0.0)
-                ly = 1.0 if "ArrowUp" in held else (-1.0 if "ArrowDown" in held else 0.0)
+            elif held:  # keyboard session from record_fc.py or record_pad.py KEYBOARD mode
+                tokens, arrows = _key_entries(held)
+                for tok in tokens:
+                    if tok in idx:
+                        b[idx[tok]] = 1.0
+                lx, ly = _axes_from_arrows(arrows)
+            else:  # no keys and no buttons: idle frame
+                lx = 0.0
+                ly = 0.0
             files.append(str(sess / r["file"]))
             buttons.append(b)
             axes.append([lx, ly])

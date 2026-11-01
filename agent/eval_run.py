@@ -4,8 +4,10 @@ Per the BC-v2 plan (agent/PLAN_FC_V2.md, M1) the acceptance oracle must read EVI
 own commands. This script produces:
 
 1. Action timeline metrics from `episode.jsonl` (frames, effective fps, stick/button usage).
-2. "Stuck" detection: runs with no stick input and no button press (>= --stuck-seconds) while on pitch.
-   A stuck streak is a hard fail item in the DONE criteria ("không đứng kẹt >10 s liên tục").
+2. "Stuck" detection: consecutive frames with no stick input and no button press (>= --stuck-seconds)
+   measured in ACTIVE time (inter-frame gaps > 3x median cadence = capture pauses, excluded), so
+   occlusion pauses never inflate a streak into a false "stuck". A stuck streak is a hard fail item in
+   the DONE criteria ("không đứng kẹt >10 s liên tục").
 3. Command counts (rising edges per button) -- these are model OUTPUT counts, NOT verified match events.
    Verified events (passes/shots) require video evidence and are reported separately once the ball
    tracker lands; never label a command as a completed pass.
@@ -49,15 +51,26 @@ def action_metrics(rows: list[dict], stuck_s: float) -> dict:
     t_end = rows[-1]["t"]
     fps = n / t_end if t_end > 0 else 0.0
 
+    # Stuck/idle must be measured in ACTIVE time. Occlusion pauses (capture guard pauses the
+    # bot) leave no frames between sparse frame timestamps but drag the run-level fps down
+    # (run_20261101: fps 1.82 vs ~8 fps in active segments), which inflated a 45-frame idle
+    # streak into a false "24.7 s stuck". Count an inter-frame gap toward idle only when the
+    # cadence was normal (<= 3x median gap); gaps above that are capture pauses.
+    dts = [b["t"] - a["t"] for a, b in zip(rows, rows[1:]) if b["t"] > a["t"]]
+    gap_cap = max(0.5, 3.0 * statistics.median(dts)) if dts else 0.5
+    active_seconds = sum(d for d in dts if d <= gap_cap)
+
     btn = Counter()
     stick_on = 0
-    idle_streak = 0
-    idle_max = 0
+    idle_frames = 0
+    idle_active = 0.0
+    idle_max = 0.0
     idle_max_at = 0.0
     stuck: list[dict] = []
-    streak_start_t = None
+    streak_start_t = 0.0
     presses = Counter()
     prev_btn: set[str] = set()
+    prev_t = None
 
     for r in rows:
         bs = set(r.get("buttons") or [])
@@ -72,32 +85,38 @@ def action_metrics(rows: list[dict], stuck_s: float) -> dict:
         if moving:
             stick_on += 1
 
+        dt = (r["t"] - prev_t) if prev_t is not None else 0.0
+        prev_t = r["t"]
         if not moving and not bs:
-            idle_streak += 1
-            if streak_start_t is None:
+            if idle_frames == 0:
                 streak_start_t = r["t"]
-            if idle_streak > idle_max:
-                idle_max = idle_streak
+            idle_frames += 1
+            if dt <= gap_cap:
+                idle_active += dt
+            if idle_active > idle_max:
+                idle_max = idle_active
                 idle_max_at = streak_start_t
         else:
-            if idle_streak >= stuck_s * fps:
-                stuck.append({"start": round(streak_start_t, 1), "seconds": round(idle_streak / fps, 1)})
-            idle_streak = 0
-            streak_start_t = None
-    if idle_streak >= stuck_s * fps:
-        stuck.append({"start": round(streak_start_t, 1), "seconds": round(idle_streak / fps, 1)})
+            if idle_active >= stuck_s:
+                stuck.append({"start": round(streak_start_t, 1), "seconds": round(idle_active, 1), "frames": idle_frames})
+            idle_frames = 0
+            idle_active = 0.0
+            streak_start_t = 0.0
+    if idle_active >= stuck_s:
+        stuck.append({"start": round(streak_start_t, 1), "seconds": round(idle_active, 1), "frames": idle_frames})
 
     # segment stats: fraction of frames with each "mode"
     return {
         "frames": n,
         "seconds": round(t_end, 1),
         "fps_effective": round(fps, 2),
+        "active_seconds": round(active_seconds, 1),
         "stick_on_pct": round(100 * stick_on / n, 1),
         "mean_buttons_per_frame": round(sum(btn.values()) / n, 2),
         "buttons_pct": {b: round(100 * btn[b] / n, 1) for b in BUTTONS if btn[b]},
         "command_presses": dict(presses.most_common()),
-        "idle_max_seconds": round(idle_max / fps, 1) if fps else 0,
-        "idle_max_at": round(idle_max_at, 1) if fps else 0,
+        "idle_max_seconds": round(idle_max, 1),
+        "idle_max_at": round(idle_max_at, 1),
         "stuck_events": stuck,
     }
 

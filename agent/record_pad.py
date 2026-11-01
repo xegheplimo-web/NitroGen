@@ -1,17 +1,35 @@
-"""Record a human FC Online session using a REAL gamepad (XInput), no elevation needed.
+"""Record a human FC Online session from a REAL input device (XInput pad or real keyboard).
 
-Why this exists: FC Online ignores synthetic keyboard input (see DECISIONS.md D-013) and the working
-actuation path is a virtual Xbox pad (D-014). Labelling human play straight from the pad therefore produces
-labels in exactly the bot's output space -- no keyboard->pad translation, and XInput reads the physical
-controller from any integrity level (unlike the keyboard, which needed an elevated low-level hook).
+Two input sources (--input-source, default "pad"):
+
+  pad       XInput gamepad. FC Online ignores synthetic input (DECISIONS.md D-013) and the working
+            actuation path is a virtual Xbox pad (D-014), so labelling human play straight from the
+            pad produces labels in exactly the bot's output space -- no keyboard->pad translation,
+            and XInput reads the physical controller from any integrity level.
+
+  keyboard  Real keyboard, read via user32.GetAsyncKeyState polling. RECORD-ONLY: nothing is ever
+            injected, so the game's input-injection filter (D-013) does not apply. Caveat: keys are
+            a DIGITAL SNAP -- lx/ly end up in {-1,0,+1} (8 directions), not analogue stick data.
+            Good enough for bootstrapping human demos, corrections and event labels (P0c), but
+            PLAN_FC_V2 M2 still wants real analogue pad data when a controller is available.
+            meta.json "input_source" marks which device produced the session.
+
+Keyboard defaults (override with --key-map "K=TOKEN,..."): WASD/arrows -> left stick,
+Z/X/C/V -> SOUTH/EAST/WEST/NORTH, Q/E -> LEFT/RIGHT_SHOULDER, Shift -> RIGHT_TRIGGER (rt=255),
+LCtrl -> LEFT_TRIGGER (lt=255). Every row also stores the raw VK codes held in "keys" for
+forensic re-mapping.
 
 Logging (schema v2):
-  <record>/dataset.jsonl  per frame: index i, t, t_ns, file, buttons, lx/ly, lt/rt (analog), raw pad word,
+  <record>/dataset.jsonl  per frame: index i, t, t_ns, file, buttons, lx/ly, lt/rt, raw input word
+                          (pad: XInput wButtons; keyboard: synthesised button mask),
+                          keys (pad: Key* names; keyboard: VK codes held),
                           green_dom + green_frac + dark + white (pitch gate v3 evidence)
   <record>/frames/NNNNNN.jpg  the exact 256x256 the model would see
-  <record>/meta.json      session id, argv, gate spec, pad info, fps/idle/pitch stats, capture-guard stats
+  <record>/meta.json      session id, argv, input_source, key_map, gate spec, pad info,
+                          fps/idle/pitch stats, capture-guard stats
 
     python agent/record_pad.py --seconds 1800 --out out/fc/dataset/pad1
+    python agent/record_pad.py --input-source keyboard --seconds 900 --out out/fc/dataset/kb1
     python agent/build_bc_dataset.py out/fc/dataset/pad1 --out out/fc/bc/pad1.npz
 """
 
@@ -48,6 +66,101 @@ BUTTON_MASK_TO_TOKEN = {
     0x0200: "RIGHT_SHOULDER", # RB
 }
 TRIGGER_THRESHOLD = 30  # out of 255, filters stick drift on worn triggers
+
+# -- keyboard source (record-only polling, used when --input-source keyboard) -------------------
+# GetAsyncKeyState only READS key state, so the game's input-injection filter (D-013) does not
+# apply. Stick keys are a digital snap: each held key contributes +/-1 on its axis, so W+D gives
+# lx=+1, ly=+1 (diagonal, like an analogue stick pushed into a corner).
+KEYBOARD_STICK_VK = {
+    0x57: (0.0, +1.0), 0x26: (0.0, +1.0),   # W / Up    -> ly=+1
+    0x53: (0.0, -1.0), 0x28: (0.0, -1.0),   # S / Down  -> ly=-1
+    0x44: (+1.0, 0.0), 0x27: (+1.0, 0.0),   # D / Right -> lx=+1
+    0x41: (-1.0, 0.0), 0x25: (-1.0, 0.0),   # A / Left  -> lx=-1
+}
+DEFAULT_KEY_MAP = {  # key name -> action token; patch entries with --key-map
+    "Z": "SOUTH",              # pass
+    "X": "EAST",               # shoot
+    "C": "WEST",               # lob/cross
+    "V": "NORTH",              # through ball
+    "Q": "LEFT_SHOULDER",      # switch player
+    "E": "RIGHT_SHOULDER",
+    "SHIFT": "RIGHT_TRIGGER",  # sprint -> rt=255
+    "LCTRL": "LEFT_TRIGGER",   # -> lt=255
+}
+KEY_NAME_TO_VK = {
+    "SHIFT": 0x10, "LCTRL": 0xA2, "RCTRL": 0xA3,
+    "UP": 0x26, "DOWN": 0x28, "LEFT": 0x25, "RIGHT": 0x27,
+    "SPACE": 0x20, "ENTER": 0x0D, "TAB": 0x09, "ESC": 0x1B, "BACK": 0x08,
+}
+
+
+def key_name_to_vk(name: str) -> int:
+    name = name.strip().upper()
+    if name in KEY_NAME_TO_VK:
+        return KEY_NAME_TO_VK[name]
+    if len(name) == 1:
+        return ord(name)
+    if name.startswith("0X"):
+        return int(name, 16)
+    if name.isdigit():
+        return int(name)
+    raise ValueError(f"unknown key name {name!r}")
+
+
+def vk_to_key_name(vk: int) -> str:
+    named = {v: k for k, v in KEY_NAME_TO_VK.items()}
+    if vk in named:
+        return named[vk]
+    if 0x20 <= vk <= 0x7E:
+        return chr(vk)
+    return f"0x{vk:02X}"
+
+
+def parse_key_map(override: str | None) -> tuple[dict[str, str], dict[int, str]]:
+    """Merge --key-map "K=TOKEN,..." over the defaults -> (name->token, vk->token)."""
+    name_map = dict(DEFAULT_KEY_MAP)
+    if override:
+        for part in override.split(","):
+            k, sep, tok = part.partition("=")
+            if not sep or not k.strip() or not tok.strip():
+                raise SystemExit(f"[key-map] bad entry {part!r} (expected KEY=TOKEN)")
+            name_map[k.strip().upper()] = tok.strip().upper()
+    try:
+        vk_map = {key_name_to_vk(k): t for k, t in name_map.items()}
+    except ValueError as exc:
+        raise SystemExit(f"[key-map] {exc}") from exc
+    return name_map, vk_map
+
+
+def read_keyboard(user32, vk_map: dict[int, str]):
+    """Poll the real keyboard via GetAsyncKeyState -- record-only, nothing is injected.
+
+    Returns (tokens, lx, ly, lt, rt, raw_word, held_vks). raw_word synthesises the XInput
+    button word from mapped non-trigger keys so tools reading "raw" keep working; the true
+    state is always in held_vks ("keys" in the dataset row) for forensic re-mapping.
+    Returns None if the API call itself failed (caller logs once and keeps recording).
+    """
+    try:
+        held = [vk for vk in range(1, 0xFF) if user32.GetAsyncKeyState(vk) & 0x8000]
+    except Exception:
+        return None
+    held_set = set(held)
+    lx = max(-1.0, min(1.0, sum(dx for vk, (dx, _dy) in KEYBOARD_STICK_VK.items() if vk in held_set)))
+    ly = max(-1.0, min(1.0, sum(dy for vk, (_dx, dy) in KEYBOARD_STICK_VK.items() if vk in held_set)))
+    mask_of = {tok: m for m, tok in BUTTON_MASK_TO_TOKEN.items()}
+    tokens, lt, rt, raw = [], 0, 0, 0
+    for vk in held:
+        tok = vk_map.get(vk)
+        if tok is None:
+            continue
+        if tok == "LEFT_TRIGGER":
+            lt = 255
+        elif tok == "RIGHT_TRIGGER":
+            rt = 255
+        else:
+            raw |= mask_of.get(tok, 0)
+        tokens.append(tok)
+    return tokens, lx, ly, lt, rt, raw, held
 
 
 class XINPUT_GAMEPAD(ctypes.Structure):
@@ -104,6 +217,12 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--title", default="FC ONLINE")
     ap.add_argument("--pad", type=int, default=None, help="XInput index (0-3); default auto")
+    ap.add_argument("--input-source", default="pad", choices=["pad", "keyboard"],
+                    help="pad = XInput gamepad (analogue); keyboard = real-keyboard polling "
+                         "(record-only, digital snap -- see docstring)")
+    ap.add_argument("--key-map", default=None, metavar="K=TOKEN,...",
+                    help='keyboard only: patch key bindings, e.g. "Z=SOUTH,X=EAST" '
+                         "(unlisted keys keep the defaults; stick stays WASD/arrows)")
     ap.add_argument("--require-pitch", action="store_true",
                     help="only log frames that look like the pitch (menus would poison the labels)")
     ap.add_argument("--episode-type", default="human_demo", choices=["human_demo", "human_correction"],
@@ -117,9 +236,24 @@ def main() -> int:
         print(f"[abort] window {args.title!r} not found")
         return 2
 
-    lib, dll_name = load_xinput()
-    index = pick_pad(lib, args.pad)
-    print(f"[rec] {dll_name} pad index={index} fps={args.fps} out={args.out}", flush=True)
+    lib = dll_name = index = user32 = None
+    vk_to_token: dict[int, str] = {}
+    key_map_meta = None
+    if args.input_source == "keyboard":
+        user32 = ctypes.WinDLL("user32")
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = wintypes.SHORT
+        key_map_meta, vk_to_token = parse_key_map(args.key_map)
+        print(f"[rec] input=keyboard (record-only GetAsyncKeyState polling) fps={args.fps} "
+              f"out={args.out}", flush=True)
+        print(f"[rec] key_map={key_map_meta}  stick=WASD/arrows -- set the game to match",
+              flush=True)
+    else:
+        if args.key_map:
+            print("[rec] --key-map ignored for --input-source pad", flush=True)
+        lib, dll_name = load_xinput()
+        index = pick_pad(lib, args.pad)
+        print(f"[rec] {dll_name} pad index={index} fps={args.fps} out={args.out}", flush=True)
 
     out = Path(args.out)
     frames_dir = out / "frames"
@@ -132,6 +266,8 @@ def main() -> int:
     pitch = 0
     idle = 0
     cap_invalid = 0
+    kb_frames = 0
+    kb_fail_logged = False
     t0 = time.perf_counter()
     stop_file = out / ".stop"
     if stop_file.exists():  # stale request left over from a reused dataset dir
@@ -168,11 +304,25 @@ def main() -> int:
             if args.require_pitch and not on_pitch:
                 time.sleep(0.05)
                 continue
-            pad = read_pad(lib, index)
-            if pad is None:
-                print("[rec] controller disconnected")
-                break
-            tokens, lx, ly, lt, rt, raw = pad
+            if args.input_source == "keyboard":
+                kb = read_keyboard(user32, vk_to_token)
+                if kb is None:
+                    if not kb_fail_logged:
+                        print("[rec] GetAsyncKeyState failed; logging frames with empty input",
+                              flush=True)
+                        kb_fail_logged = True
+                    tokens, lx, ly, lt, rt, raw, keys = [], 0.0, 0.0, 0, 0, 0, []
+                else:
+                    tokens, lx, ly, lt, rt, raw, keys = kb
+                if keys:
+                    kb_frames += 1
+            else:
+                pad = read_pad(lib, index)
+                if pad is None:
+                    print("[rec] controller disconnected")
+                    break
+                tokens, lx, ly, lt, rt, raw = pad
+                keys = None  # pad rows keep the human-readable Key* names below
             name = f"{n:06d}.jpg"
             cv2.imwrite(str(frames_dir / name), cv2.cvtColor(small, cv2.COLOR_RGB2BGR),
                         [cv2.IMWRITE_JPEG_QUALITY, 88])
@@ -188,8 +338,9 @@ def main() -> int:
                 "pitch": round(green_dom, 1),
                 "green_frac": round(green_frac, 4), "dark": round(dark, 4), "white": round(white, 4),
                 "raw": raw,
-                # kept for humans reading the file; the dataset builder uses "buttons"/"lx"/"ly"
-                "keys": [key_like[m] for m in key_like if raw & m],
+                # kept for humans/forensics; the dataset builder uses "buttons"/"lx"/"ly".
+                # pad rows: Key* names. keyboard rows: VK codes currently held.
+                "keys": keys if keys is not None else [key_like[m] for m in key_like if raw & m],
             }) + "\n")
             ds.flush()
             n += 1
@@ -211,6 +362,8 @@ def main() -> int:
             "fps_effective": round(n / dur, 2) if dur else 0,
             "idle_frames": idle, "idle_pct": round(100 * idle / max(n, 1), 1),
             "pitch_frames": pitch, "pitch_pct": round(100 * pitch / max(n, 1), 1),
+            "input_source": args.input_source, "key_map": key_map_meta,
+            "keyboard_frames_seen": kb_frames,
             "pad_index": index, "xinput_dll": dll_name, "require_pitch": args.require_pitch,
             "gate": {"green_frac_min": 0.45, "dark_max": 0.12, "white_max": 0.05},
             "capture_guard": (guard.meta() if guard is not None else None),

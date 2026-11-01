@@ -27,6 +27,7 @@ import asyncio
 import json
 import difflib
 import os
+import re
 import time
 import unicodedata
 from pathlib import Path
@@ -74,26 +75,31 @@ def _tok_eq(a: str, b: str) -> bool:
     return True
 
 
-# Each prompt is a tuple of tokens that must ALL appear in the frame text (fuzzy per token). Kept
-# deliberately specific to avoid false presses on unrelated menus.
+# Each prompt is a tuple of tokens that must appear as an ORDERED ADJACENT phrase in the frame
+# text (fuzzy per token) or as one fused blob -- P0b: scattered token positions are OCR noise
+# (measured: 'an nut' satisfied by 'al'+'sut' metres apart on live HUD, 'bo qua' by 'ko'+'quy').
+# Single-token groups keep the token-set match. Kept deliberately specific to avoid false presses.
 ADVANCE_PROMPTS = (
     ("tiep", "tuc"),          # Tiếp tục
     ("continue",),
     ("bo", "qua"),            # Bỏ qua
     ("skip",),
+    ("het", "hiep"),          # Hết hiệp 1 (halftime stats title; P0b: covers n=81-style screens)
     ("hiep", "2"),            # Hiệp 1/Hiệp 2 banners: numeral required so "truc tiep" cannot match
     ("hiep", "1"),
-    ("half",),
     ("thay", "nguoi"),        # Thay người
     ("goi", "cau"),           # Gọi cầu thủ (sub screen)
     ("doi", "hinh"),          # Đội hình
     ("xem", "lai"),           # Xem lại (replay)
     ("replay",),
     ("nhan", "nut"),          # "Nhấn nút để tiếp tục"
-    ("an", "nut"),
     ("bat", "dau"),           # Bắt đầu
     ("xac", "nhan"),          # Xác nhận (lineup/pause confirm boards; esc keeps it off other menus)
 )
+# P0b removals (measured 100% mis-press over 3 audited runs, 0 legit presses):
+# - ("half",): the token only ever appears as the stadium-jumbotron/scoreboard column header
+#   "HOME VISITOR HALF" on LIVE frames (8/8 hits mis). Real halftime screens say "Hết hiệp".
+# - ("an", "nut"): only ever matched scattered noise ('al'+'sut'); "Nhấn nút" covers the real UI.
 
 # Windows OCR often renders "Bỏ qua" as ONE fused blob: measured live 18/10 on the lineup board:
 # "Böqu@t" -> "boqut", "bo quaf" -> "boquaf", "bo qu@" -> "boqu". Token matching alone misses these,
@@ -103,7 +109,48 @@ FUSED_PROMPTS = (
     ("tieptuc", "tiep tuc"),
     ("batdau", "bat dau"),
     ("nhannut", "nhan nut"),
+    ("hethip", "het hiep"),   # "Hết hiệp" OCR-split as "het hi p 1" (measured n=81 halftime stats)
+    ("hethiop", "het hiep"),  # "het hiop" fused variant (measured run_20261021 halftime stats)
 )
+
+# ---------------------------------------------------------------- context guards (P0b, D-026 audit)
+# Replay/skip overlays legitimately sit ON live frames (green-bg "Bỏ qua" on a goal replay), so they
+# stay pressable everywhere. Every other prompt is a waiting-room prompt that must never fire on a
+# live-match frame (pressing A there = pass/shoot into live play) or on the settings menu.
+SAFE_OVERLAY_HITS = {"bo qua", "skip", "xem lai", "replay", "tiep tuc", "continue"}
+
+# Prompts whose words also appear on live-match HUD / stadium jumbotron / broadcast overlays
+# ("LT Goi cau thu" control hint, "HOME VISITOR HALF" jumbotron, "HIEP 1" kickoff banner,
+# pause-menu "Doi hinh"/"Thay nguoi"/"Xac nhan" entries). Denied when the frame looks live.
+LIVE_RISKY_HITS = {"hiep 1", "hiep 2", "goi cau", "thay nguoi", "doi hinh",
+                   "nhan nut", "bat dau", "xac nhan"}
+
+# A frame "looks live" when it carries game-HUD furniture. Strong alone: control-hint buttons
+# (LT/RT/LS glyphs OCR'd as 'lt'/'rt'/'ls') and the jumbotron word 'visitor' ("HOME VISITOR HALF").
+# Weaker HUD words (vs AI badge, 1st/2nd, LB/RB, home) corroborate a match-clock pair "49 53"
+# (':' is normalised to ' ' by _norm). Match-clock seconds are bound to 00-59 so lineup-screen
+# stat noise ("4 1 1 99", "1 19" formations) cannot fake a clock without real HUD words too.
+# 'al' is deliberately excluded: "voi AI" appears on pre-match lineup/practice screens.
+_LIVE_CORE = {"lt", "rt", "ls", "visitor"}
+_LIVE_HUD = {"vs", "1st", "2nd", "lb", "rb", "home"}
+_CLOCK_RE = re.compile(r"\b\d{1,2}\s[0-5]\d\b")
+
+
+def _looks_live(tok_set: set, texts: str) -> bool:
+    """True when the OCR text carries live-match HUD furniture (not a waiting screen)."""
+    if tok_set & _LIVE_CORE:
+        return True
+    return bool(tok_set & _LIVE_HUD) and bool(_CLOCK_RE.search(texts))
+
+
+def _phrase_hit(group: tuple, toks: list, flat: str) -> bool:
+    """Multi-token prompt present as ordered adjacent tokens (fuzzy per token) or one fused blob
+    ("doihinhxi" for "Doi hinh XI"). Scattered matches are OCR noise -- measured P0b."""
+    n = len(group)
+    for i in range(len(toks) - n + 1):
+        if all(_tok_eq(g, t) for g, t in zip(group, toks[i:i + n])):
+            return True
+    return "".join(group) in flat
 
 
 class PhaseSkipper:
@@ -164,12 +211,31 @@ class PhaseSkipper:
 
     @staticmethod
     def match_prompt(texts_normalised: str) -> str | None:
-        toks = set(texts_normalised.split())
-        for group in ADVANCE_PROMPTS:
-            if all(any(_tok_eq(g, t) for t in toks) for g in group):
-                return " ".join(group)
+        toks = texts_normalised.split()
+        tok_set = set(toks)
         flat = texts_normalised.replace(" ", "")
+        live = _looks_live(tok_set, texts_normalised)
+        # Mid-match menu screens that must not be prompt-pressed: the "Cai dat" settings list
+        # (the word pair repeats as menu items, measured >=8x vs <=1 on a pause board) and the
+        # in-match tactics board ("Doi hinh" tab + "1. Mac dinh" dropdown + "Xac nhan" -- the
+        # latter would CONFIRM formation changes; measured P0b n=554/562).
+        settings = flat.count("caidat") >= 2 or "macdinh" in flat
+        for group in ADVANCE_PROMPTS:
+            label = " ".join(group)
+            if live and label in LIVE_RISKY_HITS:
+                continue  # right words, wrong screen: HUD hint/jumbotron, not a waiting screen
+            if settings and label not in SAFE_OVERLAY_HITS:
+                continue
+            if len(group) == 1:
+                if any(_tok_eq(group[0], t) for t in tok_set):
+                    return label
+            elif _phrase_hit(group, toks, flat):
+                return label
         for fused, label in FUSED_PROMPTS:  # OCR-fused renderings ("böqu@t" -> "boqut")
+            if live and label in LIVE_RISKY_HITS:
+                continue
+            if settings and label not in SAFE_OVERLAY_HITS:
+                continue
             if fused in flat:
                 return label
         return None

@@ -510,5 +510,259 @@ class TestReportIO(unittest.TestCase):
             self.assertIn("contaminated_trials", data["summary"])
 
 
+class TestFactorialSchedule(unittest.TestCase):
+    """T1-r6 (D-44): 2x2 factorial {gate-recheck x hold} + control arm.
+    A={decide-gate,hold0} B={recheck@keydown,hold0} C={decide-gate,hold1}
+    D={recheck@keydown,hold1}; 10/arm + 5 controls, seeded interleave."""
+
+    def test_arm_counts_and_total(self):
+        sch = at.build_factorial_schedule(seed=104)
+        self.assertEqual(len(sch), 45)
+        arms = {}
+        for s in sch:
+            arms[s["arm"]] = arms.get(s["arm"], 0) + 1
+        self.assertEqual(arms, {"A": 10, "B": 10, "C": 10, "D": 10, "CONTROL": 5})
+
+    def test_arm_factor_mapping(self):
+        want = {"A": (200, False), "B": (200, True),
+                "C": (400, False), "D": (400, True)}
+        for s in at.build_factorial_schedule(seed=104):
+            if s["kind"] == "press":
+                h, rc = want[s["arm"]]
+                self.assertEqual(s["hold_ms"], h)
+                self.assertEqual(s["recheck"], rc)
+                self.assertEqual(s["button"], "LB")
+            else:
+                self.assertEqual(s["kind"], "control")
+                self.assertIsNone(s["hold_ms"])
+
+    def test_interleaved_no_blocked_subsequences(self):
+        sch = at.build_factorial_schedule(seed=104)
+        run, prev = 0, None
+        for s in sch:
+            run = run + 1 if s["arm"] == prev else 1
+            prev = s["arm"]
+            self.assertLessEqual(run, 2, "contiguous same-arm block")
+        self.assertFalse(any(a["arm"] == "CONTROL" == b["arm"]
+                             for a, b in zip(sch, sch[1:])),
+                         "adjacent controls")
+        self.assertIn("CONTROL", [s["arm"] for s in sch[:9]])
+
+    def test_seeded_determinism(self):
+        self.assertEqual(at.build_factorial_schedule(seed=7),
+                         at.build_factorial_schedule(seed=7))
+        self.assertNotEqual(
+            [s["arm"] for s in at.build_factorial_schedule(seed=1)],
+            [s["arm"] for s in at.build_factorial_schedule(seed=2)])
+
+
+class TestRecheckArm(unittest.TestCase):
+    """Recheck gate at t_keydown (arms B/D): a failed re-evaluation vetoes the
+    press with the same fail-closed reason family as the decide-time gate."""
+
+    def test_recheck_skip_reason_failclosed(self):
+        self.assertEqual(
+            at.recheck_skip_reason({"ok": False, "reason": "ball_static"}),
+            "condition_timeout:ball_static")
+        self.assertEqual(
+            at.recheck_skip_reason({"ok": False, "reason": "no_ball_motion_data"}),
+            "condition_timeout:no_ball_motion_data")
+        self.assertIsNone(at.recheck_skip_reason({"ok": True, "reason": "ok"}))
+        self.assertIsNone(at.recheck_skip_reason(None))
+
+    def test_gate_changed(self):
+        d = {"ok": True, "phase": "DEFENSE", "reason": "ok"}
+        self.assertFalse(at.gate_changed(d, dict(d)))
+        self.assertTrue(at.gate_changed(
+            d, {"ok": False, "phase": "DEFENSE", "reason": "ball_static"}))
+        self.assertTrue(at.gate_changed(d, {"ok": True, "phase": "ATTACK",
+                                            "reason": "attack_phase"}))
+        self.assertIsNone(at.gate_changed(d, None))
+        self.assertIsNone(at.gate_changed(None, d))
+
+
+class TestYMotionGate(unittest.TestCase):
+    """Audit #2: ball motion measured on x alone rejects a purely vertical
+    byline cross — ball counts as moving when EITHER axis range >= thresh."""
+
+    def _moving_window(self, t_now=10.0, dx=0.0, dy=0.0, n=8, **kw):
+        return [dsample(t_now - 0.7 + k * 0.1, bx=0.30 + dx * k,
+                        by=0.40 + dy * k, **kw) for k in range(n)]
+
+    def test_y_only_motion_accepted(self):
+        s = self._moving_window(dy=0.02)   # y p90-p10 ~0.12 >= 0.05, x flat
+        ctx = at.defense_context(s, t_now=10.0, ball_zone_x_max=0.35,
+                                 min_ball_velocity=0.05)
+        self.assertLess(ctx["ball_x_range"], 0.05)
+        self.assertGreaterEqual(ctx["ball_y_range"], 0.05)
+        self.assertTrue(ctx["ok"], ctx["reason"])
+
+    def test_both_axes_static_still_fail_closed(self):
+        s = self._moving_window()          # x and y both flat
+        ctx = at.defense_context(s, t_now=10.0, ball_zone_x_max=0.35,
+                                 min_ball_velocity=0.05)
+        self.assertFalse(ctx["ok"])
+        self.assertEqual(ctx["reason"], "ball_static")
+
+    def test_sparse_motion_window_still_fail_closed(self):
+        # D-37 unchanged: <5 valid samples -> no measurement -> FAIL
+        s = self._moving_window(n=3)
+        ctx = at.defense_context(s, t_now=10.0, min_ball_velocity=0.05)
+        self.assertFalse(ctx["ok"])
+        self.assertEqual(ctx["reason"], "no_ball_motion_data")
+
+
+class TestAfter3Fallback(unittest.TestCase):
+    """Audit #6: ~2.5-3.5 s window rescues trials whose +1/+2 s marker
+    windows are too sparse (min_n=3 floor preserved)."""
+
+    def test_after3_rescues_sparse_after_windows(self):
+        samples = [sample(8.8 + k * 0.2, 0.2, 0.5) for k in range(5)]   # before
+        samples += [sample(12.6 + k * 0.2, 0.8, 0.5) for k in range(5)]  # after3
+        l3 = at.l3_evaluate(samples, 10.0)
+        self.assertTrue(l3["evaluable"])
+        self.assertIsNone(l3["jump1"])
+        self.assertIsNotNone(l3["jump3"])
+        self.assertTrue(l3["responded"])
+        self.assertTrue(l3["switch_detected"])
+        self.assertEqual(l3["reason"], "ok")
+
+    def test_after3_not_used_when_earlier_windows_dense(self):
+        """A late-window jump must not fire while after1/after2 carry data —
+        after3 is a sparsity fallback, not a third response vote."""
+        s = TestL3Evaluate()._samples((0.2, 0.5), (0.22, 0.5))
+        s += [sample(12.6 + k * 0.2, 0.9, 0.5) for k in range(5)]  # far jump at +3s
+        l3 = at.l3_evaluate(s, 10.0)
+        self.assertIsNotNone(l3["jump3"])
+        self.assertFalse(l3["responded"])   # judged on after1/after2 only
+
+    def test_non_evaluable_reason_populated(self):
+        s = [sample(8.7, 0.2, 0.5), sample(9.0, 0.2, 0.5)]  # <min_n before
+        l3 = at.l3_evaluate(s, 10.0)
+        self.assertFalse(l3["evaluable"])
+        self.assertIsNone(l3["responded"])
+        self.assertEqual(l3["reason"], "marker_before_sparse")
+
+
+class TestT1R6Instrumentation(unittest.TestCase):
+    """D-44 record schema: timings, gate snapshots, kinematics, response."""
+
+    def test_new_record_has_all_d44_keys(self):
+        rec = at.new_record(1, {"kind": "press", "arm": "B", "hold_ms": 200,
+                                "recheck": True, "button": "LB"})
+        for k in ("t_decide", "t_gate", "t_keydown", "t_keyup",
+                  "t_frame_capture", "t_response_first", "gate_at_decide",
+                  "gate_at_keydown", "gate_changed", "hold_ms", "reason",
+                  "response", "arm", "t_cmd", "l3"):
+            self.assertIn(k, rec)
+        self.assertEqual((rec["arm"], rec["hold_ms"], rec["recheck"]),
+                         ("B", 200, True))
+
+    def test_ball_kinematics_keys_and_velocity(self):
+        s = [dsample(9.3 + k * 0.1, bx=0.30 + 0.01 * k, by=0.5)
+             for k in range(8)]
+        kin = at.ball_kinematics(s, t_now=10.0)
+        for k in ("bx", "by", "vx", "vy", "speed", "zone", "conf", "n"):
+            self.assertIn(k, kin)
+        self.assertGreater(kin["vx"], 0.0)          # +x drift ~0.1 frac/s
+        self.assertAlmostEqual(kin["vy"], 0.0, places=3)
+        self.assertAlmostEqual(kin["conf"], 1.0, places=2)
+        self.assertAlmostEqual(kin["zone"], kin["bx"], places=3)  # left goal
+
+    def test_finalize_populates_response_and_reason(self):
+        samples = [sample(8.8 + k * 0.2, 0.2, 0.5) for k in range(5)]
+        samples += [sample(10.7 + k * 0.1, 0.8, 0.5) for k in range(6)]
+        rec = at.new_record(1, {"kind": "press", "arm": "A", "hold_ms": 200})
+        rec["l3"] = at.l3_evaluate(samples, 10.0)
+        at.finalize_trial(rec)
+        resp = rec["response"]
+        for k in ("jump_max", "jump_time_ms", "switch_detected",
+                  "switch_latency_ms", "actor_before", "actor_after",
+                  "track_conf"):
+            self.assertIn(k, resp)
+        self.assertTrue(resp["switch_detected"])
+        self.assertIsNotNone(resp["switch_latency_ms"])
+        self.assertIsNotNone(rec["t_response_first"])
+        self.assertEqual(rec["reason"], "ok")
+        import json
+        json.dumps(rec)   # the full record must stay JSONL-serializable
+
+    def test_finalize_skipped_keeps_reason(self):
+        rec = at.new_record(1, {"kind": "press", "arm": "B", "hold_ms": 200,
+                                "recheck": True})
+        rec["skipped"] = True
+        rec["skip_reason"] = "condition_timeout:ball_static"
+        at.finalize_trial(rec)
+        self.assertEqual(rec["reason"], "condition_timeout:ball_static")
+        self.assertTrue(all(v is None for v in rec["response"].values()))
+
+    def test_finalize_non_evaluable_reason(self):
+        rec = at.new_record(1, {"kind": "control", "arm": "CONTROL",
+                                "hold_ms": None})
+        rec["l3"] = at.l3_evaluate([sample(8.7, 0.2, 0.5)], 10.0)
+        at.finalize_trial(rec)
+        self.assertEqual(rec["reason"], "marker_before_sparse")
+        self.assertIsNone(rec["response"]["switch_detected"])
+
+
+class TestSummarizeR6(unittest.TestCase):
+    """D-44 summary: response_rate, evaluable_rate, switch_latency p50/p90,
+    false_switch_rate and the per-arm breakdown (A|B|C|D|CONTROL)."""
+
+    def _rec(self, arm="A", kind="press", responded=True, lat=200.0,
+             evaluable=True, skipped=False, gate_changed=False):
+        rec = {"kind": kind, "arm": arm,
+               "hold_ms": 200 if kind == "press" else None,
+               "skipped": skipped, "gate_changed": gate_changed,
+               "l3": (None if skipped else
+                      {"responded": responded, "evaluable": evaluable,
+                       "jump": 0.5 if responded else 0.01,
+                       "switch_latency_ms": lat if responded else None}),
+               "response": ({"switch_latency_ms": lat, "switch_detected": True}
+                            if responded and evaluable and not skipped else None)}
+        if skipped:
+            rec["skip_reason"] = "condition_timeout:ball_static"
+        return rec
+
+    def test_d44_summary_fields(self):
+        recs = []
+        for arm, resp in (("A", True), ("B", True), ("C", False), ("D", True)):
+            recs += [self._rec(arm=arm, responded=resp, lat=100.0 + 50 * i)
+                     for i in range(10)]
+        recs += [self._rec(arm="CONTROL", kind="control", responded=(i == 0),
+                           lat=300.0) for i in range(5)]
+        s = at.summarize(recs)
+        for k in ("response_rate", "evaluable_rate", "false_switch_rate",
+                  "switch_latency", "per_arm"):
+            self.assertIn(k, s)
+        self.assertEqual(s["false_switch_rate"], s["control_rate"])
+        self.assertEqual(s["false_switch_rate"], 0.2)
+        self.assertIn("p50_ms", s["switch_latency"])
+        self.assertIn("p90_ms", s["switch_latency"])
+        for a in ("A", "B", "C", "D", "CONTROL"):
+            self.assertIn(a, s["per_arm"])
+        self.assertEqual(s["per_arm"]["A"]["responded"], 10)
+        self.assertEqual(s["per_arm"]["C"]["response_rate"], 0.0)
+        self.assertEqual(s["per_arm"]["CONTROL"]["responded"], 1)
+
+    def test_evaluable_rate_and_latency_percentiles(self):
+        recs = [self._rec(lat=l) for l in (100, 200, 300, 400)]
+        recs += [self._rec(evaluable=False, responded=False) for _ in range(6)]
+        s = at.summarize(recs)
+        self.assertEqual(s["evaluable_rate"], 0.4)
+        self.assertEqual(s["switch_latency"]["p50_ms"], 250.0)
+        self.assertEqual(s["switch_latency"]["p90_ms"], 300.0)
+        self.assertEqual(s["switch_latency"]["n"], 4)
+
+    def test_skipped_arm_trials_counted_not_rated(self):
+        recs = [self._rec(arm="B") for _ in range(8)]
+        recs += [self._rec(arm="B", skipped=True) for _ in range(2)]
+        s = at.summarize(recs)
+        self.assertEqual(s["per_arm"]["B"]["trials"], 10)
+        self.assertEqual(s["per_arm"]["B"]["skipped"], 2)
+        self.assertEqual(s["per_arm"]["B"]["fired"], 8)
+        self.assertEqual(s["per_arm"]["B"]["response_rate"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

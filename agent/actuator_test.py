@@ -40,9 +40,27 @@ legit running displacement over ~1.5 s <= ~0.17 (8 m/s sprint on a ~105 m pitch 
 plus detector jitter; real cursor rebinds jump much farther. The control group measures
 this metric's false-positive rate on the same frames, which is why controls exist.
 
+T1-r6 additions (D-44, L3 diagnosis 2x2 factorial):
+  * --design factorial: arms A{decide-gate,hold F0} B{recheck@t_keydown,hold F0}
+    C{decide-gate,hold F1} D{recheck@t_keydown,hold F1} x --arm-reps each, plus
+    --factorial-controls no-press trials. Arm order is a seeded interleave
+    (blocks of 4 = one of each arm); the seed is recorded in meta.
+  * records.jsonl gains the D-44 instrumentation keys: t_decide/t_gate/
+    t_keydown/t_keyup/t_frame_capture/t_response_first, gate_at_decide/
+    gate_at_keydown/gate_changed, kinematics_decide/kinematics_keydown
+    ({bx,by,vx,vy,speed,zone,conf,n}), response{jump_max,jump_time_ms,
+    switch_detected,switch_latency_ms,actor_before,actor_after,track_conf}
+    and a top-level reason (populated whenever a trial is non-evaluable).
+  * ball-moving proxy now ranges BOTH axes (audit #2): moving when either
+    p90-p10 range >= min_ball_velocity; both below -> ball_static.
+  * AFTER3_WIN (2.5-3.5 s) rescues trials whose +1/+2 s windows are too
+    sparse (audit #6); the "after" PNG moves to ~+3 s and the post-keydown
+    pump covers the full span (~3.65 s).
+
 Pure-stdlib importable core (tests need no Windows/cv2/vgamepad): pick_marker,
-window_median, l3_evaluate, build_schedule, _bot_processes, summarize, write_report.
-All live parts are inside main().
+window_median, l3_evaluate, build_schedule, build_factorial_schedule,
+gate_changed, recheck_skip_reason, ball_kinematics, new_record, finalize_trial,
+_bot_processes, summarize, write_report. All live parts are inside main().
 
     python agent/actuator_test.py --wait-match 600
     python agent/actuator_test.py --no-press --wait-match 120   # sampling pipeline only
@@ -54,6 +72,7 @@ import argparse
 import json
 import math
 import os
+import random
 import sys
 import threading
 import time
@@ -74,6 +93,7 @@ MIN_SPACING_S = 3.0         # spec: >=3 s between LB commands
 BEFORE_WIN = (-1.3, -0.3)   # median marker window before t_cmd
 AFTER1_WIN = (0.7, 1.3)     # +1 s response window
 AFTER2_WIN = (1.7, 2.3)     # +2 s response window
+AFTER3_WIN = (2.5, 3.5)     # T1-r6 fallback window, only when +1/+2 are too sparse
 READY_NEED = 5              # consecutive valid (marker+ball) samples = "in match"
 READY_DT_S = 0.4            # wait-match poll interval
 PASS_MIN = 0.95             # spec gate: >=95% response on evaluable presses
@@ -141,22 +161,72 @@ def l3_evaluate(samples, t_cmd, jump_thresh=JUMP_THRESH):
 
     samples: [{"t", "ok", "marker": {"x","y"}|None, "ball": ...}]
     Returns {"responded": True|False|None, "evaluable": bool, "jump": float|None,
-             "jump1", "jump2", "marker_before", "marker_after1", "marker_after2"}.
+             "jump1", "jump2", "jump3", "marker_before", "marker_after1",
+             "marker_after2", "marker_after3", "reason", "thresh"} plus the
+             T1-r6 response block: "jump_max", "jump_time_ms", "switch_detected",
+             "switch_latency_ms", "t_response_first", "actor_before",
+             "actor_after", "track_conf".
     responded=None -> not enough marked samples to judge (excluded from the rate).
+
+    T1-r6 (audit #6): AFTER3_WIN is a SPARSITY FALLBACK only — it substitutes
+    for after1/after2 when both windows are below the min_n=3 floor; it never
+    adds a third vote while the earlier windows carry data.
     """
     before = window_median(samples, t_cmd, BEFORE_WIN)
     after1 = window_median(samples, t_cmd, AFTER1_WIN)
     after2 = window_median(samples, t_cmd, AFTER2_WIN)
+    after3 = window_median(samples, t_cmd, AFTER3_WIN)
     out = {"responded": None, "evaluable": False, "jump": None, "jump1": None,
-           "jump2": None, "marker_before": before, "marker_after1": after1,
-           "marker_after2": after2, "thresh": jump_thresh}
-    if before is None or (after1 is None and after2 is None):
+           "jump2": None, "jump3": None, "marker_before": before,
+           "marker_after1": after1, "marker_after2": after2,
+           "marker_after3": after3, "thresh": jump_thresh, "reason": None,
+           "jump_max": None, "jump_time_ms": None, "switch_detected": None,
+           "switch_latency_ms": None, "t_response_first": None,
+           "actor_before": None, "actor_after": None, "track_conf": None}
+    if before is not None:
+        out["actor_before"] = {"x": before["x"], "y": before["y"]}
+        # instantaneous trace: first crossing + argmax displacement (timing
+        # diagnostics for the stale-gate/late-effect hypotheses)
+        best_t, best_d, first_t = None, -1.0, None
+        for s in sorted(samples, key=lambda s: s["t"]):
+            m = s.get("marker")
+            if m is None or not (t_cmd < s["t"] <= t_cmd + AFTER3_WIN[1]):
+                continue
+            d = math.hypot(float(m["x"]) - before["x"],
+                           float(m["y"]) - before["y"])
+            if d > best_d:
+                best_d, best_t = d, s["t"]
+            if first_t is None and d > jump_thresh:
+                first_t = s["t"]
+        if best_t is not None:
+            out["jump_time_ms"] = round((best_t - t_cmd) * 1000.0, 1)
+        if first_t is not None:
+            out["t_response_first"] = round(first_t, 3)
+            out["switch_latency_ms"] = round((first_t - t_cmd) * 1000.0, 1)
+    span = [s for s in samples
+            if t_cmd + BEFORE_WIN[0] <= s["t"] <= t_cmd + AFTER3_WIN[1]]
+    if span:
+        out["track_conf"] = round(
+            sum(1 for s in span if s.get("marker")) / len(span), 3)
+    if before is None:
+        out["reason"] = "marker_before_sparse"
         return out
+    afters = [a for a in (after1, after2) if a is not None]
+    if not afters:
+        if after3 is None:
+            out["reason"] = "marker_after_sparse"
+            return out
+        afters = [after3]
     j1 = _dist(before, after1) if after1 is not None else None
     j2 = _dist(before, after2) if after2 is not None else None
-    jump = max(j for j in (j1, j2) if j is not None)
-    out.update(evaluable=True, jump=jump, jump1=j1, jump2=j2,
-               responded=jump > jump_thresh)
+    j3 = _dist(before, after3) if after3 is not None else None
+    scored = [(_dist(before, a), a) for a in afters]
+    jump, win_med = max(scored, key=lambda c: c[0])
+    out.update(evaluable=True, jump=jump, jump1=j1, jump2=j2, jump3=j3,
+               jump_max=jump, responded=jump > jump_thresh,
+               switch_detected=jump > jump_thresh,
+               actor_after={"x": win_med["x"], "y": win_med["y"]},
+               reason="ok")
     return out
 
 
@@ -194,6 +264,12 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
     gate. Reject reason = "ball_static". Filters out dead-ball / artifact
     moments where a press is unlikely to trigger a visible switch. Uses the
     p90-p10 range of ball.x (robust to single-frame outliers).
+
+    T1-r6 (audit #2): the motion proxy now ranges BOTH axes — a purely
+    vertical byline cross used to be misclassified ball_static. The ball
+    counts as moving when EITHER axis p90-p10 range >= min_ball_velocity;
+    both below -> "ball_static". Fail-closed unchanged: <5 valid samples
+    -> no measurement -> "no_ball_motion_data".
     """
     lo, hi = t_now + win[0], t_now + win[1]
     valid = [s for s in (samples or ())
@@ -201,7 +277,8 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
              and s.get("marker") and s.get("ball") and s.get("own")]
     out = {"ok": False, "phase": "UNKNOWN", "goal_side": None,
            "dist_marker_ball": None, "ball": None, "marker": None,
-           "n": len(valid), "reason": None, "ball_x_range": None}
+           "n": len(valid), "reason": None, "ball_x_range": None,
+           "ball_y_range": None}
     if not valid:
         out["reason"] = "no_valid_radar"
         return out
@@ -212,16 +289,19 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
           "y": round(_med(s["marker"]["y"] for s in valid), 4)}
     phase = phase_of(ball, side)
     dist = _dist(mk, ball)
-    # T1-r5: ball.x velocity via p90-p10 range across window
+    # T1-r5: ball velocity via p90-p10 range across window; T1-r6: both axes
     bx_sorted = sorted(s["ball"]["x"] for s in valid if s.get("ball"))
+    by_sorted = sorted(s["ball"]["y"] for s in valid if s.get("ball"))
     if len(bx_sorted) >= 5:
         p10_idx = int(0.1 * (len(bx_sorted) - 1))
         p90_idx = int(0.9 * (len(bx_sorted) - 1))
         bx_range = round(bx_sorted[p90_idx] - bx_sorted[p10_idx], 4)
+        by_range = round(by_sorted[p90_idx] - by_sorted[p10_idx], 4)
     else:
-        bx_range = None
+        bx_range = by_range = None
     out.update(phase=phase, goal_side=side, ball=ball, marker=mk,
-               dist_marker_ball=dist, ball_x_range=bx_range)
+               dist_marker_ball=dist, ball_x_range=bx_range,
+               ball_y_range=by_range)
     if phase == "ATTACK":
         out["reason"] = "attack_phase"
     elif phase != "DEFENSE":
@@ -246,15 +326,122 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
             # poor radar quality. No measurement = no press: the gate must
             # FAIL here, not silently bypass the motion check (the bug let
             # 3 of the first 6 T1-r5 presses fire blind at n=2-3 moments).
-            if bx_range is None:
+            if bx_range is None or by_range is None:
                 out["reason"] = "no_ball_motion_data"
                 motion_ok = False
-            elif bx_range < min_ball_velocity:
+            elif bx_range < min_ball_velocity and by_range < min_ball_velocity:
                 out["reason"] = "ball_static"
                 motion_ok = False
         if zone_ok and motion_ok:
             out.update(ok=True, reason="ok")
     return out
+
+
+def gate_changed(decide_ctx, keydown_ctx):
+    """True when the gate verdict/phase flipped between the decide-time and
+    keydown-time evaluations (T1-r6 stale-gate diagnostic, D-44). None when
+    either snapshot is missing."""
+    if not decide_ctx or not keydown_ctx:
+        return None
+    return (decide_ctx.get("ok") != keydown_ctx.get("ok")
+            or decide_ctx.get("phase") != keydown_ctx.get("phase")
+            or decide_ctx.get("reason") != keydown_ctx.get("reason"))
+
+
+def recheck_skip_reason(ctx):
+    """Fail-closed skip reason when the t_keydown re-evaluation vetoes a press
+    (factorial arms B/D). Same code family as the decide-time gate:
+    condition_timeout:<reason>. None -> the recheck passed."""
+    if ctx is not None and not ctx.get("ok"):
+        return f"condition_timeout:{ctx.get('reason') or 'gate_failed'}"
+    return None
+
+
+def ball_kinematics(samples, t_now, win=DEF_CTX_WIN):
+    """Ball state + velocity over a window (T1-r6 instrumentation, D-44).
+
+    Returns {"bx","by","vx","vy","speed","zone","conf","n"}:
+      bx,by  median ball position (radar-frac)
+      vx,vy  least-squares velocity (radar-frac/s) over the window
+      speed  hypot(vx, vy)
+      zone   distance of the ball from the OWN goal line on x (side left ->
+             bx, right -> 1-bx; None when the side is undetermined) --
+             smaller = deeper in the danger zone
+      conf   fraction of in-window samples that were usable (ok + ball)
+      n      usable sample count
+    """
+    lo, hi = t_now + win[0], t_now + win[1]
+    in_win = [s for s in (samples or ()) if lo <= s["t"] <= hi]
+    valid = [s for s in in_win if s.get("ok") and s.get("ball")]
+    out = {"bx": None, "by": None, "vx": None, "vy": None, "speed": None,
+           "zone": None, "conf": None, "n": len(valid)}
+    if in_win:
+        out["conf"] = round(len(valid) / len(in_win), 3)
+    if not valid:
+        return out
+    bx = _med(s["ball"]["x"] for s in valid)
+    by = _med(s["ball"]["y"] for s in valid)
+    out["bx"], out["by"] = round(bx, 4), round(by, 4)
+    n = len(valid)
+    if n >= 2:
+        ts = [s["t"] for s in valid]
+        t_bar = sum(ts) / n
+        den = sum((t - t_bar) ** 2 for t in ts)
+        if den > 1e-9:
+            vx = sum((s["t"] - t_bar) * (s["ball"]["x"] - bx)
+                     for s in valid) / den
+            vy = sum((s["t"] - t_bar) * (s["ball"]["y"] - by)
+                     for s in valid) / den
+        else:
+            vx = vy = 0.0
+        out["vx"], out["vy"] = round(vx, 4), round(vy, 4)
+        out["speed"] = round(math.hypot(vx, vy), 4)
+    side = own_goal_side([b for s in valid for b in (s.get("own") or ())])
+    if side == "left":
+        out["zone"] = round(bx, 4)
+    elif side == "right":
+        out["zone"] = round(1.0 - bx, 4)
+    return out
+
+
+def new_record(idx, trial, t_wall=None):
+    """Base per-trial record incl. the T1-r6 D-44 instrumentation keys
+    (all present from the start; populated as the trial unfolds)."""
+    return {"i": idx, "kind": trial["kind"], "hold_ms": trial["hold_ms"],
+            "button": ((trial.get("button") or "LB")
+                       if trial["kind"] == "press" else None),
+            "arm": trial.get("arm"), "recheck": bool(trial.get("recheck")),
+            "t_cmd": None, "t_wall": t_wall or time.strftime("%H:%M:%S"),
+            "t_decide": None, "t_gate": None, "t_keydown": None,
+            "t_keyup": None, "t_frame_capture": None, "t_response_first": None,
+            "gate_at_decide": None, "gate_at_keydown": None,
+            "gate_changed": None,
+            "kinematics_decide": None, "kinematics_keydown": None,
+            "reason": None,
+            "l1_command_issued": False, "l2_vigem_submitted": None,
+            "l2_error": None, "contaminated": None, "l3": None,
+            "response": None}
+
+
+def finalize_trial(rec):
+    """Populate the D-44 response block + reason from rec['l3']/skip state.
+
+    Runs for EVERY trial incl. skips: `response` keys are always present
+    (None when there is nothing to report -- 'observe to the end, even when
+    no switch is detected') and `reason` carries the fail-closed cause for
+    skipped/non-evaluable trials."""
+    l3 = rec.get("l3") or {}
+    rec["response"] = {k: l3.get(k) for k in
+                       ("jump_max", "jump_time_ms", "switch_detected",
+                        "switch_latency_ms", "actor_before", "actor_after",
+                        "track_conf")}
+    rec["t_response_first"] = l3.get("t_response_first")
+    if rec.get("skipped"):
+        rec["reason"] = rec.get("skip_reason") or "skipped"
+    elif l3:
+        rec["reason"] = ("ok" if l3.get("evaluable")
+                         else (l3.get("reason") or "non_evaluable"))
+    return rec
 
 
 def trial_contaminated(kb_events, t_cmd, pre=CONTAM_PRE_S, post=CONTAM_POST_S):
@@ -298,6 +485,48 @@ def build_schedule(holds=(200, 300, 500), reps=10, n_controls=15,
     return sched
 
 
+def build_factorial_schedule(arm_reps=10, n_controls=5, holds=(200, 400),
+                             seed=None):
+    """T1-r6 2x2 factorial schedule (D-44): {gate-recheck x hold} + control.
+
+    Arms:  A={decide-gate, holds[0]}   B={recheck@t_keydown, holds[0]}
+           C={decide-gate, holds[1]}   D={recheck@t_keydown, holds[1]}
+    Presses are dealt in blocks of 4 — one of each arm per block, order
+    shuffled by a seeded RNG — so no contiguous same-arm sub-sequence can
+    exceed 2 (block boundary). Controls are interleaved one per
+    len(presses)//n_controls chunk at a seeded-random position that always
+    follows >=1 press of its chunk (controls are never adjacent). Same seed
+    -> identical schedule; the seed is recorded in report meta.
+    """
+    if len(holds) != 2:
+        raise ValueError("factorial design needs exactly 2 holds (D-44: 200,400)")
+    rng = random.Random(seed)
+    armdef = {"A": (holds[0], False), "B": (holds[0], True),
+              "C": (holds[1], False), "D": (holds[1], True)}
+    presses = []
+    for _ in range(arm_reps):
+        order = list(armdef)
+        rng.shuffle(order)
+        for a in order:
+            h, rc = armdef[a]
+            presses.append({"kind": "press", "arm": a, "hold_ms": h,
+                            "recheck": rc, "button": "LB"})
+    if n_controls <= 0:
+        return presses
+    sched, idx, left = [], 0, len(presses)
+    for g in range(n_controls):
+        take = left // (n_controls - g)
+        chunk = presses[idx: idx + take]
+        idx += take
+        left -= take
+        pos = rng.randrange(1, len(chunk) + 1)
+        sched.extend(chunk[:pos])
+        sched.append({"kind": "control", "arm": "CONTROL", "hold_ms": None,
+                      "recheck": False})
+        sched.extend(chunk[pos:])
+    return sched
+
+
 def _bot_processes(rows, self_pid=None, patterns=BOT_PATTERNS):
     """Filter a process table [{ProcessId, CommandLine|Name}] down to rows that
     look like a pad-driving bot loop. Excludes our own pid and the probe that
@@ -313,6 +542,15 @@ def _bot_processes(rows, self_pid=None, patterns=BOT_PATTERNS):
         if any(p in cmd for p in patterns):
             hits.append({"ProcessId": pid, "CommandLine": r.get("CommandLine") or r.get("Name")})
     return hits
+
+
+def _record_latency(r):
+    """switch_latency_ms for a record: prefer the response block, fall back
+    to the l3 dict (records written before the response block existed)."""
+    lat = (r.get("response") or {}).get("switch_latency_ms")
+    if lat is None:
+        lat = (r.get("l3") or {}).get("switch_latency_ms")
+    return lat
 
 
 def summarize(records, pass_min=PASS_MIN):
@@ -383,6 +621,60 @@ def summarize(records, pass_min=PASS_MIN):
         if d["rate"] is not None and d["rate"] >= pass_min and k.isdigit():
             best = int(k) if best is None else min(best, int(k))
 
+    # ---- T1-r6 D-44 metrics -------------------------------------------------
+    def _lat_stats(lat_vals):
+        vals = sorted(float(v) for v in lat_vals)
+        if not vals:
+            return {"p50_ms": None, "p90_ms": None, "n": 0}
+        return {"p50_ms": round(_med(vals), 1),
+                "p90_ms": round(vals[int(0.9 * (len(vals) - 1))], 1),
+                "n": len(vals)}
+
+    responders = [r for r in lb if (r.get("l3") or {}).get("responded")
+                  and r.get("contaminated") is not True]
+    switch_latency = _lat_stats(_record_latency(r) for r in responders
+                                if _record_latency(r) is not None)
+    evaluable_rate = round(n_ev / len(lb), 4) if lb else None
+
+    per_arm = {a: {"trials": 0, "skipped": 0, "fired": 0, "evaluable": 0,
+                   "responded": 0, "gate_changed": 0, "_lat": []}
+               for a in ("A", "B", "C", "D", "CONTROL")}
+    for r in records:
+        arm = r.get("arm") or ("CONTROL" if r.get("kind") == "control" else None)
+        if arm not in per_arm:
+            continue
+        d = per_arm[arm]
+        d["trials"] += 1
+        if r.get("skipped"):
+            d["skipped"] += 1
+            continue
+        d["fired"] += 1
+        if r.get("gate_changed"):
+            d["gate_changed"] += 1
+        if (r.get("l3") or {}).get("evaluable") and r.get("contaminated") is not True:
+            d["evaluable"] += 1
+            if r["l3"]["responded"]:
+                d["responded"] += 1
+                lat = _record_latency(r)
+                if lat is not None:
+                    d["_lat"].append(lat)
+    for d in per_arm.values():
+        lats = d.pop("_lat")
+        d["response_rate"] = (round(d["responded"] / d["evaluable"], 4)
+                              if d["evaluable"] else None)
+        d["evaluable_rate"] = (round(d["evaluable"] / d["fired"], 4)
+                               if d["fired"] else None)
+        st = _lat_stats(lats)
+        d["switch_latency_p50_ms"] = st["p50_ms"]
+        d["switch_latency_p90_ms"] = st["p90_ms"]
+
+    non_eval_reasons = {}
+    for r in records:
+        if not r.get("skipped") and not (r.get("l3") or {}).get("evaluable") \
+                and r.get("l3") is not None:
+            k = r.get("reason") or (r["l3"] or {}).get("reason") or "unknown"
+            non_eval_reasons[k] = non_eval_reasons.get(k, 0) + 1
+
     if l2_fail:
         verdict, layer = "FAIL_L2", "L2"
     elif n_ev == 0:
@@ -408,7 +700,14 @@ def summarize(records, pass_min=PASS_MIN):
             "skipped_trials": len(skipped), "skip_reasons": skip_reasons,
             "contaminated_trials": len(contaminated),
             "contaminated_responded": n_contam_resp,
-            "per_hold": per_hold, "best_hold_ms": best, "pass_min": pass_min}
+            "per_hold": per_hold, "best_hold_ms": best, "pass_min": pass_min,
+            # T1-r6 (D-44): separate rates + latency + per-arm breakdown
+            "evaluable_rate": evaluable_rate,
+            "false_switch_rate": (round(ctrl_rate, 4)
+                                  if ctrl_rate is not None else None),
+            "switch_latency": switch_latency,
+            "per_arm": per_arm,
+            "non_evaluable_reasons": non_eval_reasons}
 
 
 def write_report(out_dir, meta, records, summary):
@@ -424,22 +723,36 @@ def write_report(out_dir, meta, records, summary):
     lines = ["# actuator_test -- ViGEm LB 3-layer verification (FC-P0 T1)", ""]
     lines.append(f"- verdict: **{s.get('verdict')}**  layer_broken: `{s.get('layer_broken')}`")
     for k in ("press_trials", "evaluable_press", "responded", "response_rate",
-              "control_trials", "evaluable_control", "control_responded",
-              "control_rate", "l2_failures", "l2_missing", "best_hold_ms",
+              "evaluable_rate", "control_trials", "evaluable_control",
+              "control_responded", "control_rate", "false_switch_rate",
+              "switch_latency", "l2_failures", "l2_missing", "best_hold_ms",
               "pass_min", "skipped_trials", "contaminated_trials",
               "contaminated_responded", "alt_button", "alt_trials",
               "alt_evaluable", "alt_responded", "alt_rate", "alt_note"):
         lines.append(f"- {k}: `{s.get(k)}`")
     if s.get("skip_reasons"):
         lines.append(f"- skip_reasons: `{s['skip_reasons']}`")
+    if s.get("non_evaluable_reasons"):
+        lines.append(f"- non_evaluable_reasons: `{s['non_evaluable_reasons']}`")
+    if s.get("per_arm"):
+        lines += ["", "## per-arm response (T1-r6)", "",
+                  "| arm | trials | fired | evaluable | responded | rate | lat p50 | lat p90 |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for a, d in s["per_arm"].items():
+            if not d["trials"]:
+                continue
+            lines.append(f"| {a} | {d['trials']} | {d['fired']} | {d['evaluable']} "
+                         f"| {d['responded']} | {d['response_rate']} "
+                         f"| {d['switch_latency_p50_ms']} "
+                         f"| {d['switch_latency_p90_ms']} |")
     lines += ["", "## per-hold_ms response (LB)", "",
               "| hold_ms | n | evaluable | responded | rate |",
               "|---|---|---|---|---|"]
     for h, d in sorted((s.get("per_hold") or {}).items()):
         lines.append(f"| {h} | {d['n']} | {d['evaluable']} | {d['responded']} | {d['rate']} |")
     lines += ["", "## records", "",
-              "| i | kind | btn | hold | L1 | L2 | jump | responded | ctx | flags |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| i | kind | arm | btn | hold | L1 | L2 | jump | responded | ctx | flags |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in records:
         l3 = r.get("l3") or {}
         ctx = r.get("defense_context") or {}
@@ -448,7 +761,8 @@ def write_report(out_dir, meta, records, summary):
         flags = " ".join(x for x in (
             "contaminated" if r.get("contaminated") else None,
             f"skip:{r.get('skip_reason')}" if r.get("skipped") else None) if x)
-        lines.append(f"| {r.get('i')} | {r.get('kind')} | {r.get('button') or '-'} "
+        lines.append(f"| {r.get('i')} | {r.get('kind')} | {r.get('arm') or '-'} "
+                     f"| {r.get('button') or '-'} "
                      f"| {r.get('hold_ms')} | {r.get('l1_command_issued')} "
                      f"| {r.get('l2_vigem_submitted')} | {l3.get('jump')} "
                      f"| {l3.get('responded')} | {ctx_s} | {flags} |")
@@ -582,6 +896,18 @@ def main() -> int:
                     help="alt-button trials in the run (spec: 5)")
     ap.add_argument("--alt-hold", type=int, default=None,
                     help="hold_ms for alt-button trials (default: middle of --holds)")
+    ap.add_argument("--design", choices=("legacy", "factorial"), default="legacy",
+                    help="T1-r6 (D-44): 'factorial' = 2x2 {gate-recheck x hold} "
+                         "arms A/B/C/D + control arm; 'legacy' = --holds/--reps")
+    ap.add_argument("--seed", type=int, default=None,
+                    help="factorial RNG seed for arm order (default: derived "
+                         "from time; always recorded in meta)")
+    ap.add_argument("--arm-reps", type=int, default=10,
+                    help="factorial: press trials per arm (D-44: 10)")
+    ap.add_argument("--factorial-controls", type=int, default=5,
+                    help="factorial: no-press control trials (D-44: 5)")
+    ap.add_argument("--factorial-holds", default="200,400",
+                    help="factorial: the two hold_ms levels (D-44: 200,400)")
     args = ap.parse_args()
 
     ts = time.strftime("%Y%m%d_%H%M%S")
@@ -592,6 +918,9 @@ def main() -> int:
             "condition": args.condition, "condition_wait": args.condition_wait,
             "alt_button": args.alt_button, "alt_reps": args.alt_reps,
             "alt_hold": args.alt_hold, "kb_monitor": None,
+            "design": args.design, "seed": args.seed, "arm_reps": args.arm_reps,
+            "factorial_controls": args.factorial_controls,
+            "factorial_holds": args.factorial_holds,
             "notes": [], "blocked_processes": []}
 
     def _finish(records, summary, code, verdict=None):
@@ -650,8 +979,8 @@ def main() -> int:
                         "ball": res.get("ball") if res.get("ok") else None,
                         "own": own})
         crops.append((t, cv2.cvtColor(crop_radar(frame, RADAR_BOX), cv2.COLOR_RGB2BGR)))
-        if len(crops) > 4 * args.poll_hz + 8:
-            del crops[: len(crops) - int(4 * args.poll_hz)]
+        if len(crops) > 6 * args.poll_hz + 8:
+            del crops[: len(crops) - int(6 * args.poll_hz)]
         return samples[-1]
 
     def _pump(dur_s):
@@ -681,7 +1010,7 @@ def main() -> int:
 
     def _crop_near(t_target):
         best = min(crops, key=lambda c: abs(c[0] - t_target), default=None)
-        return best[1] if best is not None else None
+        return (best[0], best[1]) if best is not None else (None, None)
 
     try:
         # ---- gate 2: a real match on screen ------------------------------------
@@ -701,10 +1030,20 @@ def main() -> int:
             pad.update()
 
         holds = tuple(int(h) for h in args.holds.split(",") if h.strip())
-        sched = build_schedule(holds, args.reps,
-                               args.controls if not args.no_press else args.controls,
-                               alt_button=args.alt_button, alt_reps=args.alt_reps,
-                               alt_hold=args.alt_hold)
+        if args.design == "factorial":
+            seed = args.seed if args.seed is not None else int(time.time())
+            fholds = tuple(int(h) for h in args.factorial_holds.split(",")
+                           if h.strip())
+            sched = build_factorial_schedule(arm_reps=args.arm_reps,
+                                             n_controls=args.factorial_controls,
+                                             holds=fholds, seed=seed)
+            meta["seed"] = seed          # materialised seed -> reproducible
+            meta["design"] = "factorial_2x2"
+        else:
+            sched = build_schedule(holds, args.reps,
+                                   args.controls if not args.no_press else args.controls,
+                                   alt_button=args.alt_button, alt_reps=args.alt_reps,
+                                   alt_hold=args.alt_hold)
         if args.no_press:
             sched = [{"kind": "control", "hold_ms": None} for _ in sched]
 
@@ -724,6 +1063,15 @@ def main() -> int:
             meta["notes"].append(f"kb monitor unavailable: {exc!r}")
 
         with rec_fp.open("w", encoding="utf-8") as rfp:
+            def _emit_skip(rec):
+                finalize_trial(rec)
+                records.append(rec)
+                rfp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                rfp.flush()
+                print(f"[act] {rec['i']}/{len(sched)} {rec['kind']} "
+                      f"{rec.get('button') or '-'} arm={rec.get('arm') or '-'} "
+                      f"SKIPPED: {rec['skip_reason']}", flush=True)
+
             for idx, trial in enumerate(sched, 1):
                 # re-verify the match is still on; if lost, wait again (bounded)
                 if not _valid(_sample_once()):
@@ -735,11 +1083,7 @@ def main() -> int:
                     _pump(0.05)
 
                 btn_name = trial.get("button") or "LB"
-                rec = {"i": idx, "kind": trial["kind"], "hold_ms": trial["hold_ms"],
-                       "button": btn_name if trial["kind"] == "press" else None,
-                       "t_cmd": None, "t_wall": time.strftime("%H:%M:%S"),
-                       "l1_command_issued": False, "l2_vigem_submitted": None,
-                       "l2_error": None, "contaminated": None, "l3": None}
+                rec = new_record(idx, trial)
 
                 # --condition defense: only press when the context licenses a
                 # visible switch; wait up to --condition-wait s, else skip.
@@ -754,52 +1098,93 @@ def main() -> int:
                                 break
                             _pump(0.1)
                         rec["defense_context"] = ctx
+                        t_decide = time.perf_counter() - t0
+                        rec["t_decide"] = round(t_decide, 3)
+                        rec["t_gate"] = rec["t_decide"]
+                        rec["gate_at_decide"] = ctx
+                        rec["kinematics_decide"] = ball_kinematics(samples, t_decide)
                         if not ctx["ok"]:
                             rec["skipped"] = True
                             rec["skip_reason"] = f"condition_timeout:{ctx['reason']}"
-                            records.append(rec)
-                            rfp.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                            rfp.flush()
-                            print(f"[act] {idx}/{len(sched)} {trial['kind']} "
-                                  f"{btn_name} SKIPPED: {rec['skip_reason']}", flush=True)
+                            _emit_skip(rec)
                             continue
                     else:  # controls: unconditioned per spec, but record the context
                         rec["defense_context"] = defense_context(
                             samples, time.perf_counter() - t0)
+                        rec["gate_at_decide"] = rec["defense_context"]
+
+                # T1-r6 (D-44): keydown-time gate snapshot — always instrumented
+                # for press trials under --condition defense, ENFORCED only on
+                # recheck arms (B/D): a failed re-check vetoes the press with
+                # the same fail-closed reason code, just a later timestamp.
+                if trial["kind"] == "press" and args.condition == "defense":
+                    t_pre = time.perf_counter() - t0
+                    ctx2 = defense_context(samples, t_pre,
+                                           ball_zone_x_max=args.ball_zone_x_max,
+                                           min_ball_velocity=args.min_ball_velocity)
+                    rec["gate_at_keydown"] = ctx2
+                    rec["kinematics_keydown"] = ball_kinematics(samples, t_pre)
+                    rec["gate_changed"] = gate_changed(rec["gate_at_decide"], ctx2)
+                    if trial.get("recheck"):
+                        rec["t_gate"] = round(t_pre, 3)
+                        skip = recheck_skip_reason(ctx2)
+                        if skip is not None:
+                            rec["skipped"] = True
+                            rec["skip_reason"] = skip
+                            _emit_skip(rec)
+                            continue
 
                 t_cmd = time.perf_counter() - t0
                 rec["t_cmd"] = round(t_cmd, 3)
+                if rec["t_decide"] is None:
+                    rec["t_decide"] = rec["t_cmd"]
+                if rec["t_gate"] is None:
+                    rec["t_gate"] = rec["t_decide"]
+                if rec["kinematics_decide"] is None:
+                    rec["kinematics_decide"] = ball_kinematics(samples, t_cmd)
+                if rec["kinematics_keydown"] is None:
+                    rec["kinematics_keydown"] = ball_kinematics(samples, t_cmd)
                 if trial["kind"] == "press":
                     rec["l1_command_issued"] = True
                     try:
                         pad.reset()
                         pad.press_button(button=BTN[btn_name])
                         pad.update()
+                        rec["t_keydown"] = round(time.perf_counter() - t0, 3)
                         time.sleep(trial["hold_ms"] / 1000.0)
                         pad.reset()
                         pad.update()
+                        rec["t_keyup"] = round(time.perf_counter() - t0, 3)
                         rec["l2_vigem_submitted"] = True
                     except Exception as exc:  # ViGEm/driver failure = layer 2
                         rec["l2_vigem_submitted"] = False
                         rec["l2_error"] = repr(exc)
                 last_cmd = time.perf_counter() - t0
-                _pump(max(AFTER2_WIN[1] + 0.15, CONTAM_POST_S + 0.05))
+                # D-44: observe post-keydown through AFTER3 (~3.65 s) for EVERY
+                # trial, switch detected or not (covers the >=1 s rule).
+                _pump(max(AFTER3_WIN[1] + 0.15, CONTAM_POST_S + 0.05))
 
                 rec["l3"] = l3_evaluate(samples, t_cmd, jump_thresh=args.jump_thresh)
+                finalize_trial(rec)
                 rec["contaminated"] = (trial_contaminated(kb.events, t_cmd)
                                        if kb is not None else None)
-                for tag, dt in (("before", -1.0), ("after", AFTER2_WIN[0])):
-                    img = _crop_near(t_cmd + dt)
+                # audit #6: the "after" PNG moves into the LATER window (~+3 s)
+                # so the marker reflects the rebind (t35 class of gap).
+                for tag, dt in (("before", -1.0), ("after", AFTER3_WIN[0] + 0.5)):
+                    ct, img = _crop_near(t_cmd + dt)
                     if img is not None:
                         name = f"t{idx:03d}_{trial['kind']}_{trial['hold_ms']}_{tag}.png"
                         cv2.imwrite(str(out_dir / name), img)
                         rec[f"png_{tag}"] = name
+                        if tag == "after":
+                            rec["t_frame_capture"] = round(ct, 3)
                 records.append(rec)
                 rfp.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 rfp.flush()
                 print(f"[act] {idx}/{len(sched)} {trial['kind']} "
                       f"{btn_name if trial['kind'] == 'press' else '-'} "
-                      f"hold={trial['hold_ms']} L2={rec['l2_vigem_submitted']} "
+                      f"arm={trial.get('arm') or '-'} hold={trial['hold_ms']} "
+                      f"L2={rec['l2_vigem_submitted']} "
                       f"jump={rec['l3'].get('jump')} resp={rec['l3'].get('responded')} "
                       f"contam={rec['contaminated']}", flush=True)
 

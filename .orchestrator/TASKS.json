@@ -121,10 +121,12 @@
    "id": "T-108",
    "title": "No-Match Auto-Park supervisor state",
    "priority": "P0",
-   "status": "todo",
+   "status": "done",
    "assignee": "devin",
    "spec": "PARKED_NO_MATCH state: đảo tượng khi no-match rounds liên tiếp; state file + metrics (reason,last_in_match_at,last_valid_radar_at,consecutive_no_match_rounds,phase_history,phase_confidence,last_ui_cues,focus_status,pad_owner_count,last_action,recovery_attempts,episode_paths); snapshot UI + checksum lúc parking; notify Sếp 1 lần; resume khi FSM thấy IN_MATCH hợp lệ hoặc lệnh owner; không tự vượt màn cần START.",
-   "created_by": "hermes (autonomous per Sếp + GPT roadmap)"
+   "created_by": "hermes (autonomous per Sếp + GPT roadmap)",
+   "summary": "Merged 2515f8d (7fd221d main): auto_park watcher — 2 consecutive no-match rounds -> PARKED + exit 3 + single notify; overnight_fc.py integration via --no-match-auto-park (implies --radar-log segments); in-progress round not counted; missing radar.jsonl fail-closed -> no-match; --reset for owner resume; supervisor launcher untouched per card.",
+   "result": "293 tests OK (+15)"
   },
   {
    "id": "T-109",

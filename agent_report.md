@@ -1,199 +1,161 @@
-# Agent Report — T-105: Matchmaker FSM (safe menu/match supply; fail-closed)
+# Agent Report — T-107: Episode Metrics & Round Evaluator (infra; NO train, NO champion touch)
 
-## Status: DONE — implemented + unit-verified (175 tests green; live runs NOT attempted, per card)
+## Status: DONE — implemented + unit-verified (220 tests green; reads existing round dirs read-only)
 
-Two T-104 campaigns starved at 11–13/45 records because no match was available when
-the trial window opened. T-105 adds a deterministic FSM that walks the game from
-whatever screen it is on to an active match — pressing only the one press class
-PhaseSkipper already verifies — then returns control to the actuator/orchestrator.
-**No existing file was touched**: the module is additive, pure-stdlib, and injects
-all I/O (`snapshot_fn`, `press_b_fn`) so it is testable without game, pad, OCR, or
-radar dependencies (same pattern as `agent/defense_controller.py`).
+The supervisor loop needs promote/continue/park decisions per finished round without
+hand-parsing logs (GPT consult `docs/gpt_consult_upgrade_loop_20261101.md` §1-2).
+`agent/round_evaluator.py` turns a round dir (`episode.jsonl` + `probs.jsonl` +
+`radar.jsonl`/`records.jsonl`/`meta.json`/`summary.json`/sibling stdout log — all
+optional except episode) into a metrics report with two verdicts: **G1** (data health)
+and **G2** (in-match performance). **No existing file was touched**: the module is
+additive, pure-stdlib, and never writes into the evidence dir (test-verified).
 
 ## Files
 
-- `agent/matchmaker_fsm.py` (new, ~540 lines incl. docstrings) — the FSM + config +
-  a `__main__` synthetic smoke demo (`python agent/matchmaker_fsm.py`, no game needed).
-- `agent/matchmaker_fsm_test.py` (new, 23 tests) — all spec-mandated cases on
-  synthetic snapshots with injected `t` (deterministic, sleep-free).
+- `agent/round_evaluator.py` (new, ~800 lines incl. docstrings) — evaluator + CLI.
+- `agent/round_evaluator_test.py` (new, 45 tests) — all spec-mandated cases on
+  synthetic round dirs fabricated in tempdirs (deterministic, no game/pad/radar).
 - `agent_report.md` (this file).
 
-No other files. No `.devin/**`, no git commits, no pip installs. `git status`
-shows only the two new `??` files.
+No other files. `git status` shows only the two new `??` files plus this report.
 
-## States (`MATCHMAKER_STATES`, all exported as module constants)
+## Commands
 
-    UNKNOWN -> MENU -> MATCH_SETUP -> MATCHMAKING -> LOADING -> IN_MATCH
-                       -> MATCH_END -> RECOVERY -> MENU (next supply cycle)
-    terminal side states: OWNER_APPROVAL_REQUIRED, PARKED
+    python -m agent.round_evaluator out/fc/bot_round_X [--json out.json]
+    python -m agent.round_evaluator --aggregate dir1 dir2 ... [--json out.json]
 
-`UNKNOWN` is the boot/unclassified state — the FSM never *acts* from it and parks
-if evidence stays unclassifiable. `PARKED` and `OWNER_APPROVAL_REQUIRED` are
-terminal: no auto-exit, control returns to the owner.
+    .venv/Scripts/python.exe -m unittest agent.round_evaluator_test -v   # 45 tests
+    .venv/Scripts/python.exe -m unittest discover -s agent -p "*test*.py" # 220 total
 
-## Signal model (what a snapshot carries — no arbitrary OCR)
+## Verdict definitions (constants at module top; tunable by supervisor)
 
-    {"t": float|None, "focused": bool, "radar_ok": bool, "marker": bool,
-     "ball": bool, "n": int|None, "phase": str|None, "required_input": str|None}
+**G1 — data health** (`PASS | FAIL | NOT_EVALUABLE`) — "can this evidence be trusted?"
 
-- `radar_ok`/`marker`/`ball` = `radar.extract()` presence fields (`marker` = the '+'
-  cursor blob → live match; `ball` = ball candidate present). A raw `extract()`
-  dict may alternatively be passed under `"radar"` — fields are derived from it.
-- `phase` = a `PhaseSkipper.match_prompt` label only (the proven vocabulary —
-  `bo qua`, `het hiep`, `xac nhan`, …, 15 labels total, exported `KNOWN_PHASES`).
-  Any other string is out-of-vocabulary → unclassifiable → fail-closed.
-- `required_input` = harness hint naming the key the current screen demands.
-  `None`/`"A"`/`"B"`/`"ADVANCE"` are in-allowlist; **START/BACK/d-pad/stick →
-  OWNER_APPROVAL_REQUIRED**: audit record logged, zero presses, FSM parks.
-- `focused` absent → treated as NOT focused (fail-closed default).
-- `t` absent → FSM uses its own monotonic clock (and never mixes the two).
-
-Observation classes: `live` (radar_ok & marker) | `prompt:<label>` | `blank`
-(focused, no radar, no prompt) | `focus_lost` | `no_signal` | `unknown`
-(out-of-vocabulary or self-contradictory evidence, e.g. marker/ball with
-radar_ok=False).
-
-## Transition rules (evidence → candidate, context-resolved)
-
-Prompt labels resolve with a match-context flag (`pre` / `in` / `post`):
-
-| context | `bo qua`/`skip`/`xem lai`/`replay`/`het hiep`/`hiep 1`/`hiep 2` | `tiep tuc`/`continue`/`nhan nut`/`xac nhan`/`doi hinh`/`bat dau` |
-|---|---|---|
-| pre-match | `LOADING` (entrance walkouts, period banners) | `MATCH_SETUP` (lineup/confirm/press-any-key boards) |
-| in-match | `IN_MATCH` (halftime/sub/replay waiting screens — match continues) | `MATCH_END` (result boards) |
-| post-match | `RECOVERY` (highlights/cards on the walk back) | `MATCH_END` |
-
-Blank evidence: `MENU` stays `MENU`; `MATCH_SETUP`/`MATCHMAKING` blank →
-`MATCHMAKING` (search spinner is a promptless wait); `LOADING` blank stays
-`LOADING` (loading bar); `MATCH_END`/`RECOVERY` blank ≥ `recovery_blank_s` (8 s)
-→ `MENU` (post-match interstitials are <1 s; a sustained blank = the menu is
-back); `IN_MATCH` blank → no candidate — feeds the radar-loss guard instead.
-
-**Hysteresis**: every state change needs ≥`stable_frames` (2) consecutive
-identical observations; a single divergent frame resets the pending count. The
-same edge-debounce guards every fail input (focus, signal, unclassifiable).
-
-## Action allowlist matrix (the ONLY press = `press_b_fn("advance")`)
-
-The one executable action is the verified continue/skip press PhaseSkipper
-performs (its `KEY`, gamepad-A on the virtual pad); the ticket's `press_b_fn`
-callback name is kept. It fires only when **(a)** the observed label is in the
-current state's set below, **(b)** the screen has been stable ≥2 steps
-(PhaseSkipper's WAIT_CONFIRMED rule), **(c)** the global `press_cooldown_s`
-(3 s) elapsed, **(d)** no disallowed `required_input` is present on that screen.
-
-| state | pressable labels |
+| verdict | condition |
 |---|---|
-| MENU, MATCHMAKING, UNKNOWN, OAR, PARKED | — none — |
-| MATCH_SETUP | all labels except LOADING set (lineup/confirm boards) |
-| LOADING | LOADING set (entrance/period-banner skips) |
-| IN_MATCH | all labels except END set (replay/halftime/sub skips) |
-| MATCH_END | END set (result boards) |
-| RECOVERY | all labels |
+| `NOT_EVALUABLE` | round dir or `episode.jsonl` missing, or zero usable rows |
+| `FAIL` | any unparseable line; any row failing the base contract (`i,t,buttons,held,lt,rt,lx,ly,gate,lat_ms`); any timestamp regression (`t[k+1] < t[k] − 1µs`, episode or aux); aux clock mismatch (median `|t_aux − t_ep|` > 0.5 s over i-matched rows); pad owners > 1; any tracker-bearing record missing ≥1 of the 10 `TRACKER_RECORD_KEYS` |
+| `PASS` | otherwise (radar/probs/records absence is reported, never failed — the runner flags are optional) |
 
-Press-once per screen instance: a changed `(obs, phase)` evidence key = a new
-screen (fresh press budget); the same key = one continuous screen. If a pressed
-screen never advances, up to `max_retries` (3) presses at `press_retry_s` (4 s)
-spacing, then `PARKED` (`retries_exhausted`) — the bounded-retry watchdog.
+**G2 — in-match performance** (`PASS | FAIL | SKIPPED`) — only when the round was
+actually IN_MATCH with acceptable data quality.
 
-## Fail-closed guards (all → `PARKED` + `fsm_fail` audit row; never a guessed press)
-
-| reason code | trigger |
+| verdict | condition |
 |---|---|
-| `FSM_REASON_FOCUS_LOST` | `focused` ≠ True for ≥2 consecutive snapshots |
-| `FSM_REASON_SIGNAL_LOST` | snapshot_fn None/crash for ≥2 snapshots spanning ≥`signal_lost_s` (undated → frame count alone) |
-| `FSM_REASON_UNKNOWN_STATE` | unclassifiable evidence ≥2 consecutive snapshots |
-| `FSM_REASON_RADAR_LOST` | `IN_MATCH` + unexplained no-radar ≥2 frames spanning ≥`radar_lost_s` (5 s) |
-| `FSM_REASON_DWELL_TIMEOUT` | `now − state_entered_t > dwell_s[state]` (MENU 120 s, SETUP 180 s, MATCHMAKING 300 s, LOADING 180 s, IN_MATCH 1800 s, MATCH_END 240 s, RECOVERY 120 s, UNKNOWN boot 30 s) |
-| `FSM_REASON_RETRIES_EXHAUSTED` | 3 advance presses against one unchanged screen |
-| `FSM_REASON_OWNER_INPUT` | `required_input` outside {A/B/ADVANCE} ≥2 snapshots → `OWNER_APPROVAL_REQUIRED` |
+| `SKIPPED` | `G1 ≠ PASS`; OR match availability `NOT_MEASURED` (no radar marker evidence — `gate=1` alone cannot confirm IN_MATCH, menu greens leak the pitch gate); OR `in_match_frames = 0`; OR in-match span < `MIN_IN_MATCH_S` (10 s); OR radar coverage < `RADAR_MIN_COVER` (0.50) |
+| `FAIL` | `match_availability < 0.20`, OR `stuck_action_ratio > 0.25`, OR (`switch_success_proxy` measured AND < 0.50) |
+| `PASS` | all evaluated checks within bounds. `NOT_MEASURED` metrics do not gate — availability is the only entry ticket |
 
-Late/duplicate snapshots (`t` ≤ last accepted `t`) are dropped before anything
-else — no transition, no press, `action="dedup"` audit row.
+**Aggregate** (`--aggregate`): `usable_rounds` = rounds with `G1=PASS`; status `OK`
+only when ≥3 usable (`AGGREGATE_MIN_ROUNDS`, the spec's ≥3-valid-rounds rule), else
+`INSUFFICIENT_ROUNDS` (table + drivers still emitted, marked descriptive-only).
+`drivers_of_difference` = per-metric `{min,max,median,min_round,max_round,spread}`
+over usable rounds, zero-spread metrics excluded, sorted by spread desc.
 
-## Public API (contract, as spec'd)
+## Metric formulas
 
-    fsm = MatchmakerFSM(snapshot_fn, press_b_fn, config=MatchmakerConfig(...), log_path=...)
-    new_state, action, audit_row = fsm.step(snapshot)
-    result = fsm.run(seconds, poll_hz=5, stop_on_match=True)
-    # -> {"final_state", "transitions", "owner_approval_required"} (+ "reason" when parked)
+| metric | formula / rule |
+|---|---|
+| `match_availability` | frames inside IN_MATCH / episode frames. IN_MATCH = FSM-parity segmentation of `live` frames (`radar.ok` ∧ ∃ `cls=="marker"` blob), hysteresis 2 consecutive to enter/exit. `NOT_MEASURED` when no radar rows align — **not** inferred from `gate` |
+| `radar coverage` | radar rows whose `i` matches an episode row / episode rows (`ok_frac` = share of matched rows with `ok=True`) |
+| `frame_gaps` | `dt_median_s`, `dt_max_s` (+`@t`), `gaps>1 s`, `missing_i` (episode only logs gated frames, so dt gaps = menu/capture stretches) |
+| `timestamps` | regression count; `same_clock` via median `|t_aux − t_ep|` for probs/radar |
+| `pad_lifecycle` | `owners` = count of `[pad] policy=` banners across the round's stdout logs (`<name>.stdout.log`, `<name>_stdout.log`, `*.log` inside dir); `meta.json` `pad` field as fallback (=1); `>1` → flagged |
+| `record_completeness` | any row (episode or `records/trials/tracker.jsonl`) carrying ≥1 `TRACKER_RECORD_KEYS` must carry all 10 — contract imported from `agent/actuator_test.py` (fallback literal) |
+| `switch_success_proxy` | tracker-confirmed presses (`switch_candidate=True` ∧ `evaluable=True`) / evaluable LB presses. Presses = contiguous `LEFT_SHOULDER` runs in `buttons∪held`, or `records.jsonl` rows `kind=press, button=LB`. Uses **only** the T-106 tracker keys — `jump_max`/`l3`/`response` are deliberately ignored; `switch_origin` breakdown kept (`lb`/`auto`/`ambiguous`/`unknown`) because auto-switch contamination is exactly why this stays a *proxy* |
+| `switch_latency_p50_ms` | median `tracker.first_change_latency_ms` over confirmed presses |
+| `stuck_action_ratio` | frames inside runs of identical commanded state (`buttons∪held`, `lx,ly,lt,rt`) sustained ≥ `STUCK_MIN_S` (4 s), all-empty commands excluded / total frames |
+| `hold_histogram` | per button: contiguous down-runs (`b ∈ buttons∪held`), duration = `t_end − t_start + dt_after` (next row's dt; median dt at EOF). `holds`, `p50_s`, `p90_s`, `max_s`, fixed bins (`<0.1,0.1-0.3,0.3-0.5,0.5-1.0,1.0-2.0,2.0-5.0,>=5.0` s) |
+| `possession_share` | share of frames labelled `home`/`away`/`none` — computed **only** when rows carry an explicit possession field (`r.possession` or `r.state.possession`); `NOT_MEASURED` otherwise (never inferred from ball position, per spec) |
+| `defensive_recovery` | losses = `home→away|none` transitions; recovered = `home` regained within `DEF_RECOVERY_S` (5 s); `rate` = recovered/losses. Same signal requirement as above |
+| `score_differential` | `home − away` from the last explicit score evidence (row `score` field `{home,away}`/`"a-b"`, or `score.json`/`score_events.json` sidecar). `NOT_MEASURED` otherwise — HUD OCR (`eval_run.py`) writes temp files into the run dir, violating read-only, and is intentionally out of scope |
 
-`run` polls `snapshot_fn`, steps, and stops early on a terminal state or (default)
-the moment `IN_MATCH` is reached — control returns to the orchestrator, which is
-the point of the run. `log_path` streams every audit row to jsonl.
+## Real invocation (existing evidence)
 
-Audit row (every step; transition/fail rows also land in `fsm.transitions`):
+    E:/NitroGen-main/.venv/Scripts/python.exe -m agent.round_evaluator \
+        E:/NitroGen-main/out/fc/bot_round_T106_standby --json /tmp/t106_standby_eval.json
 
-    {"t": .., "from_state": .., "to_state": ..,
-     "evidence": {"marker": .., "ball": .., "phase": .., "radar_ok": .., "focused": ..},
-     "action": "observe" | "press_advance" | "dedup" | "fsm_fail"
-               | "owner_approval_required" | "parked",
-     "action_result": "ok" | "pressed" | "cooldown" | "not_allowed" | "wait_confirm"
-                      | "pressed_wait" | <reason code> | <required input> | "error:.."}
+Actual output (verbatim numbers):
 
-## Spec → test mapping (23 tests)
+    inputs: episode=13464r(+0bad) probs=13464 radar=0 records=0 meta=no
+            summary=yes stdout=['bot_round_T106_standby_stdout.log']
+    G1=PASS  G2=SKIPPED
+      G2: match availability not measurable: no radar marker evidence;
+          gate=1 cannot confirm IN_MATCH (menu greens pass the pitch gate)
+    frames=13464 span=1799.44s fps=7.48 gate_pitch=100.0%
+    frame_gaps: dt_med=0.084s max=79.851s@472.039 missing_i=0 gaps>1.0s=51
+    pad: owners=1 flagged=False
+    switch: lb_presses=0 -> proxy NOT_MEASURED (no LB presses recorded)
+    stuck: ratio=0.002 frames=27 events=7
+    hold SOUTH: holds=529 p50=0.657s p90=2.908s max=78.586s
+    hold EAST:  holds=491 p50=0.497s p90=2.579s max=81.419s
+    hold NORTH: holds=44  p50=0.251s p90=0.9184s
+    hold RIGHT_TRIGGER: holds=35 p50=0.083s (tap-class presses)
+    possession_share / defensive_recovery / score_differential = NOT_MEASURED
+
+Aggregate over all five existing rounds (`bot_round_auto_run_{1,2,3}`,
+`bot_round_T106_{standby,wait1}`): **status=OK, usable=5, skipped=0, G2={SKIPPED:5}**
+— every round passed G1 and none logged radar, so the only driver of difference is
+`stuck_action_ratio` spread 0.0025 (`bot_round_T106_wait1` 0.0 →
+`bot_round_auto_run_1` 0.0025; median 0.0016). This is exactly the telemetry
+bottleneck the GPT consult flagged: the runner never passed `--radar-log`
+(`meta.json` is also written only under that flag, play_bc_pad.py:236), so no
+existing round can evidence IN_MATCH. Fix is a runner-flag change, not evaluator work.
+
+## Spec → test mapping (45 tests)
 
 | spec case | test |
 |---|---|
-| MENU→MATCH_SETUP→MATCHMAKING→LOADING→IN_MATCH | `TestHappyPath.test_full_chain_menu_to_in_match` (also asserts transition rows + 2 advances) |
-| hysteresis rejects single-frame noise | `TestHysteresis.test_single_frame_noise_rejected` + `test_two_stable_frames_accept` |
-| B-press allowlist, safe screens only | `TestAllowlist.test_no_presses_in_menu_or_matchmaking`, `test_only_advance_press_class_ever_sent`, `test_midmatch_waiting_prompt_pressed` |
-| START-triggering snapshot → OAR, 0 disallowed presses | `TestOwnerApproval.test_start_hint_parks_without_press`, `test_dpad_hint_also_owner_lane`, `test_hint_suppresses_press_on_same_screen` |
-| radar dropout → park + fail-closed | `TestFailClosed.test_radar_dropout_mid_match_parks` |
-| focus loss → park | `TestFailClosed.test_focus_loss_parks` (incl. 1-frame debounce-then-recover) |
-| state dwell timeout → park | `TestFailClosed.test_dwell_timeout_parks` |
-| duplicate/late snapshots, no duplicate presses | `TestDuplicates.test_duplicate_and_late_snapshots_no_extra_press` + `test_press_once_per_screen_instance` |
-| match-end → RECOVERY | `TestMatchEndRecovery.test_match_end_to_recovery_to_menu` (…→MENU→fresh cycle) |
-| unknown/unclassifiable → park | `test_unknown_phase_label_parks`, `test_contradictory_radar_evidence_parks` |
-| watchdog bounded retries ≤3 → park | `TestFailClosed.test_retries_bounded_then_park` (exactly 3 presses) |
-| capture loss → park | `TestFailClosed.test_signal_loss_parks` |
-| run() contract | `TestApiContract.test_run_returns_contract_dict` |
-| audit row schema | `TestApiContract.test_audit_row_schema` |
-| raw radar.extract() snapshot | `TestApiContract.test_nested_radar_dict_snapshot` |
-| exports | `TestApiContract.test_exports` |
+| schema fail → G1 FAIL | `TestG1DataHealth.test_schema_fail_g1_fail`, `test_unparseable_line_g1_fail` |
+| fully valid episode → G1 PASS | `test_valid_episode_g1_pass` (+ `test_radar_absent_still_g1_pass`) |
+| no IN_MATCH → G2 SKIPPED | `TestG2Verdicts.test_no_in_match_g2_skipped`, `test_no_radar_g2_skipped` |
+| IN_MATCH + good data → G2 PASS | `test_in_match_good_data_g2_pass` |
+| hold-duration histogram math | `TestHoldHistogram.test_hold_histogram_math`, `test_hold_single_row_run_uses_median_dt` |
+| switch proxy uses tracker fields, not jump_max | `TestSwitchProxy.test_proxy_uses_tracker_not_jump_max`, `test_proxy_math_tracker_confirmed_over_evaluable`, `test_records_file_source`, `test_no_lb_presses_not_measured`, `test_switch_latency_p50` |
+| NOT_MEASURED possession/defensive when team side unknown | `TestNotMeasuredPaths.test_possession_not_measured`, `test_defensive_not_measured` (+ positive paths `test_possession_measured_when_signal_present`, `test_defensive_recovery_window`) |
+| aggregate <3 rounds rule | `TestAggregate.test_aggregate_lt3_insufficient`, `test_aggregate_ge3_ok_with_drivers`, `test_aggregate_excludes_g1_fail` |
+| timestamp regression | `TestG1DataHealth.test_timestamp_regression_g1_fail` (+ `test_aux_clock_mismatch_g1_fail`) |
+| pad owner >1 | `test_pad_owner_gt1_g1_fail`, `test_pad_owner_two_logs_g1_fail` |
+| tracker contract completeness | `test_tracker_incomplete_g1_fail` |
+| G2 fail paths | `test_g2_fail_low_match_availability`, `test_g2_fail_stuck` |
+| IN_MATCH hysteresis + value | `test_hysteresis_single_marker_frame`, `test_match_availability_value` |
+| stuck math / idle / held-flow | `TestStuckRatio` (3 tests) |
+| misc | missing/empty episode → NOT_EVALUABLE (2), frame gaps + missing_i (2), radar coverage partial, score NOT_MEASURED + measured, CLI single/aggregate/missing-dir (3), read-only evidence dir |
 
 ## Test counts (exact commands run)
 
-    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest agent.matchmaker_fsm_test -v
-      → Ran 23 tests — OK.
+    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest agent.round_evaluator_test -v
+      → Ran 45 tests — OK.
     E:/NitroGen-main/.venv/Scripts/python.exe -m unittest discover -s agent -p "*test*.py"
-      → Ran 175 tests — OK (skipped=7). 152 baseline + 23 new, 0 regressions.
-    E:/NitroGen-main/.venv/Scripts/python.exe -m py_compile agent/matchmaker_fsm.py agent/matchmaker_fsm_test.py → exit 0
-    E:/NitroGen-main/.venv/Scripts/python.exe agent/matchmaker_fsm.py
-      → synthetic demo: UNKNOWN→MENU→MATCH_SETUP→MATCHMAKING→LOADING→IN_MATCH, final IN_MATCH.
-    git status --short → only ?? agent/matchmaker_fsm.py, ?? agent/matchmaker_fsm_test.py.
+      → Ran 220 tests — OK (skipped=7). 175 baseline + 45 new, 0 regressions.
+    E:/NitroGen-main/.venv/Scripts/python.exe -m py_compile agent/round_evaluator.py agent/round_evaluator_test.py → exit 0
 
-Baseline before changes: 152 tests, 7 skips — unchanged.
+Baseline before changes: 175 tests, 7 skips — unchanged elsewhere.
 
 ## Assumptions / design choices (documented, open to review)
 
-- **`marker` alone (not `ball`) gates `live`**: BallPicker deliberately drops
-  static balls during dead-ball freezes ("no pick beats wrong ball"), so
-  `ball=False` is legal mid-match; the '+' cursor is the reliable live signal.
-  Contradictory evidence (marker/ball without radar_ok) is *untrusted*, not
-  downgraded — parks as `unknown_state`.
-- **`radar_ok` without `marker`** is *not* live (lineup dots can render pre-kickoff);
-  it falls into `blank` handling — in-match that feeds the radar-loss guard,
-  elsewhere it's a normal menu/spinner frame.
-- **Mid-match waiting screens stay `IN_MATCH`**: halftime/sub/replay prompts are
-  inside the match session; only END-set prompts mean `MATCH_END`. This keeps
-  supply semantics clean (a halftime board is not a new match).
-- **MENU and MATCHMAKING get zero presses**: real FO4 menu navigation needs
-  stick/d-pad (owner lane); the search spinner is not ours to touch. The chain
-  advances by *observing* boards the game surfaces and pressing them from the
-  state they belong to — never from MENU.
-- **Undated snapshots in a dated stream keep the last known `t`** for
-  duration-permissive timers (dwell, retry pacing, menu-conclusion) — undated
-  evidence can't prove elapsed time, so it neither extends nor triggers those.
-  Safety timers (`signal_lost`, `radar_lost`) instead read the span as
-  unbounded → they fire on their frame-debounce alone. Both are the fail-closed
-  direction for their respective guards.
-- **`required_input` suppresses even the safe press on that screen** — a board
-  that needs START must not get an A press while the OAR transition confirms.
-- **Retries re-press the unchanged screen** (bounded ≤3, spaced ≥`press_retry_s`),
-  per the ticket's watchdog clause — narrower than PhaseSkipper's
-  never-re-press-stalled rule, on purpose: a press eaten by the game is worth a
-  bounded retry; a screen that ignores all 3 is a stuck condition → park.
-- **Live trials intentionally NOT run** (orchestrator owns them). The module is
-  standalone-importable — `python agent/matchmaker_fsm.py` runs a synthetic
-  smoke demo; no interactive CLI or real pad needed.
+- **`gate=1` is not IN_MATCH evidence.** The episode only logs pitch-gated frames
+  and green menu/replay screens pass the gate (play_bc_pad.py:362); the FSM's
+  `live` rule (radar_ok ∧ marker) is the only proven signal, so availability is
+  `NOT_MEASURED` rather than gate-derived when radar is absent.
+- **IN_MATCH hysteresis = FSM parity** (`stable_frames=2` both edges); a lone
+  marker blip never opens a segment — verified by test.
+- **Tracker keys are opt-in per record.** Round pipelines don't emit them yet;
+  the evaluator mines them wherever they appear (episode rows for future runners,
+  `records.jsonl`-style trial files today) and checks the 10-key contract on every
+  tracker-bearing row. Legacy `jump_max`/`l3`/`response` fields are never read.
+- **`held[]` unions with `buttons[]`** for both hold-duration and stuck commands —
+  a press flowing into its min-hold is one continuous command, verified by test.
+- **Pad ownership evidence is stdout banners** (`[pad] policy=` printed once per
+  `VX360Gamepad()` construction at runner start). Two sibling spellings and
+  in-dir `*.log` are all searched; `meta.json` `pad` is the fallback; none found
+  = reported `owners=0` without failing (evidence may simply not be captured).
+- **Scoreboard OCR deliberately excluded** — `eval_run.py`'s OCR path writes temp
+  PNGs into the run dir (read-only violation) and needs winsdk; the metric takes
+  explicit score fields/sidecars instead.
+- **Thresholds are module constants** (`MIN_MATCH_AVAIL`, `MAX_STUCK_RATIO`,
+  `MIN_SWITCH_PROXY`, `MIN_IN_MATCH_S`, `RADAR_MIN_COVER`, `STUCK_MIN_S`, …) and
+  echoed in the JSON report under `constants` so the supervisor sees the gates used.
+- **Non-blocking metrics**: frame gaps and clock offsets are reported, not gated —
+  only the hard integrity checks (schema, monotonicity, same-clock, pad owners,
+  tracker completeness) can fail G1.

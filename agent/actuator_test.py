@@ -57,9 +57,31 @@ T1-r6 additions (D-44, L3 diagnosis 2x2 factorial):
     sparse (audit #6); the "after" PNG moves to ~+3 s and the post-keydown
     pump covers the full span (~3.65 s).
 
+T-106 additions (diagnostic slow-switch tracker; observes, never judges):
+  * SwitchTracker: ring buffer of radar observations spanning TRACK_PRE_S
+    (3.5 s) before and TRACK_POST_S (3.5 s) after the LB keydown (~53 rows
+    per side at 15 Hz). Rows carry monotonic t, normalized marker position,
+    tracking confidence, a camera reference and keydown/keyup event markers.
+  * tracker_evaluate: per-trial diagnostic metrics -- net_displacement,
+    cumulative_displacement (SUPPORTING signal only, never standalone proof),
+    max_jump (mirrors the legacy l3 jump_max), marker_id_change,
+    first_change_latency_ms, post_stability_ms -- plus switch_candidate,
+    switch_confidence, switch_origin ('lb'|'auto'|'ambiguous'|'unknown')
+    and censoring (censored_reason + evaluable) for radar loss inside the
+    observation window. Camera compensation: positions are measured relative
+    to a reference point (own-blob centroid, else ball) so whole-radar
+    translation is not read as a switch.
+  * records.jsonl gains tracker_version, pre_window, post_window,
+    samples_observed, gap_ms, switch_candidate, switch_confidence,
+    switch_origin, censored_reason, evaluable + a 'tracker' detail block.
+    All keys present from record creation (no-gap convention). NOTHING in
+    the primary metric path changed: JUMP_THRESH=0.25, l3_evaluate
+    semantics, window_median min_n=3 and the verdict logic are untouched.
+
 Pure-stdlib importable core (tests need no Windows/cv2/vgamepad): pick_marker,
 window_median, l3_evaluate, build_schedule, build_factorial_schedule,
-gate_changed, recheck_skip_reason, ball_kinematics, new_record, finalize_trial,
+gate_changed, recheck_skip_reason, ball_kinematics, SwitchTracker,
+tracker_evaluate, apply_tracker_result, new_record, finalize_trial,
 _bot_processes, summarize, write_report. All live parts are inside main().
 
     python agent/actuator_test.py --wait-match 600
@@ -76,6 +98,7 @@ import random
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -108,6 +131,24 @@ BOT_PATTERNS = (            # pad-driving loops we must not share the pad with
     "play_bc_pad", "play_nitrogen_pad", "play_bc.py", "auto_train",
     "overnight_fc", "record_pad", "record_fc", "record_takeover",
 )
+# --- T-106 slow-switch tracker (diagnostic layer ONLY; primary metrics -----
+# untouched). Sếp-observed ground truth: the LB press DOES switch players but
+# SLOWLY -- the cursor drifts onto the new player over ~1-2 s, so the instant
+# jump_max check reads switch_detected=false while the radar plainly walked.
+TRACKER_VERSION = "t106.v1"
+TRACK_PRE_S = 3.5            # spec: ring spans 3.5 s before the LB keydown
+TRACK_POST_S = 3.5           # spec: ... and 3.5 s after (~53 rows/side @15 Hz)
+TRACK_KEEP_S = 9.0           # ring retention (pre + post + margin)
+TRACK_TELEPORT = 0.10        # 1-step displacement >= this -> candidate rebind
+TRACK_AMBIG = 0.04           # sustained step in [AMBIG,TELEPORT): markers overlap
+TRACK_CONFIRM_R = 0.08       # rebind/ambig step must persist within this radius
+TRACK_ONSET_R = 0.08         # sustained departure from anchor = change began
+TRACK_STAB_R = 0.03          # marker stays inside this radius -> settled
+TRACK_CENSOR_S = 0.6         # unmarked stretch >= this inside window -> CENSORED
+TRACK_MIN_SIDE = 2           # marked rows needed on each side of the anchor
+TRACK_MIN_MARKED = 3         # marked rows needed inside the whole window
+TRACK_HOLD_EXCUSE_S = 0.15   # the key-hold sleep pauses sampling: excused span
+TRACK_EVENT_DEDUP_S = 0.5    # same-name event markers inside this dedup window
 
 
 # --- pure-stdlib analysis core ------------------------------------------------
@@ -404,23 +445,377 @@ def ball_kinematics(samples, t_now, win=DEF_CTX_WIN):
     return out
 
 
+class SwitchTracker:
+    """Diagnostic ring buffer of radar observations around the LB keydown
+    (T-106; spec: 3.5 s before + 3.5 s after, ~53 rows/side at 15 Hz).
+
+    push(t, marker, ok, ref) stores one row per radar sample:
+    {"t","x","y","conf","rx","ry"} -- monotonic obs time, normalized marker
+    position (None = cursor lost), tracking confidence (1.0 marked / 0.0
+    lost) and a camera reference point (own-blob centroid, else ball) so
+    tracker_evaluate can cancel whole-radar translation (cuts/pans are not
+    switches). mark_event(t, name) injects {"t","ev"} keydown/keyup markers
+    into the same buffer (same-name duplicates inside TRACK_EVENT_DEDUP_S
+    are dropped, first occurrence kept). snapshot(anchor) freezes the
+    +/-TRACK_PRE_S/TRACK_POST_S window, sorted by t, as
+    {"anchor","window","samples","events"}.
+
+    The player-marker identity tag ("mid") is assigned inside
+    tracker_evaluate, NOT on push: confirming a rebind needs lookahead
+    (does the jump persist?) that a streaming assigner cannot do honestly --
+    single-sample flicker noise reaches 0.70 radar-frac on pad_run_s3_dc1
+    and would mint false identity changes on every trial.
+    """
+
+    def __init__(self, keep_s=TRACK_KEEP_S):
+        self.keep_s = keep_s
+        self.buf = deque()
+
+    def _prune(self):
+        cut = self.buf[-1]["t"] - self.keep_s
+        while self.buf and self.buf[0]["t"] < cut:
+            self.buf.popleft()
+
+    def push(self, t, marker=None, ok=True, ref=None):
+        marker, ref = marker or {}, ref or {}
+        x, y = marker.get("x"), marker.get("y")
+        self.buf.append({"t": float(t), "x": x, "y": y,
+                         "conf": 1.0 if (ok and x is not None and y is not None)
+                         else 0.0,
+                         "rx": ref.get("x"), "ry": ref.get("y")})
+        self._prune()
+
+    def mark_event(self, t, name):
+        for e in self.buf:
+            if e.get("ev") == name and abs(e["t"] - t) <= TRACK_EVENT_DEDUP_S:
+                return e               # duplicate event marker -> keep first
+        self.buf.append({"t": float(t), "ev": name})
+        self._prune()
+        return self.buf[-1]
+
+    def snapshot(self, anchor):
+        if anchor is None:
+            return {"anchor": None, "window": None, "samples": [], "events": []}
+        lo, hi = anchor - TRACK_PRE_S, anchor + TRACK_POST_S
+        rows = sorted((r for r in self.buf if lo <= r["t"] <= hi),
+                      key=lambda r: r["t"])
+        return {"anchor": anchor, "window": (lo, hi),
+                "samples": [r for r in rows if "ev" not in r],
+                "events": [r for r in rows if "ev" in r]}
+
+
+def _dist2(a, b):
+    """hypot on (x, y) tuples -- the tracker works on raw position pairs."""
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _trk_row(s):
+    """Normalize one window sample to {t,x,y,conf,rx,ry,marked}.
+
+    Accepts tracker rows ({"t","x","y","conf","rx","ry"}) and raw radar rows
+    ({"t","ok","marker","ball"}: marker -> position, ball -> camera ref).
+    """
+    if "marker" in s or "ball" in s:
+        m, b = s.get("marker") or {}, s.get("ball") or {}
+        x, y = m.get("x"), m.get("y")
+        rx, ry = b.get("x"), b.get("y")
+        fallback = 1.0 if (s.get("ok", True) and x is not None) else 0.0
+    else:
+        x, y = s.get("x"), s.get("y")
+        rx, ry = s.get("rx"), s.get("ry")
+        fallback = 1.0 if x is not None else 0.0
+    c = s.get("conf")
+    conf = float(c) if c is not None else fallback
+    return {"t": float(s["t"]), "x": x, "y": y, "rx": rx, "ry": ry,
+            "conf": conf, "marked": x is not None and y is not None}
+
+
+def tracker_evaluate(win, events=None, anchor=None, t_keydown=None,
+                     pressed=False, l3=None):
+    """Evaluate one frozen +/-3.5 s window around the keydown (T-106 diag).
+
+    win: a SwitchTracker.snapshot() dict {"samples","events","anchor",
+    "window"} or a bare list of samples (tracker rows or raw radar rows;
+    sorted internally, so out-of-order timesteps are safe). events:
+    [{"t","ev"}] keydown/keyup markers (defaults to the snapshot's).
+    anchor: window centre (keydown for press trials, t_cmd for controls);
+    t_keydown: the real keydown t or None; pressed: True only when the
+    press was actually submitted (kind=press AND l2_vigem_submitted);
+    l3: the l3_evaluate dict -- its jump_max is mirrored verbatim and its
+    thresh drives the net-displacement rule (legacy computation kept).
+
+    Returns the full metric dict. The ten records.jsonl keys are a subset;
+    apply_tracker_result copies them up to the record's top level.
+
+    Evidence classes (all computed on camera-compensated positions):
+      'teleport'  confirmed cursor rebind: a single step >= TRACK_TELEPORT
+                  that persists within TRACK_CONFIRM_R -> marker_id_change
+      'drift'     no rebind but net_displacement >= jump thresh -- the
+                  Sếp-observed SLOW switch the instant-jump metric misses
+      'ambiguous' a sustained step in [TRACK_AMBIG, TRACK_TELEPORT): the
+                  markers overlap/are extremely close, identity unresolvable
+      None        nothing switch-like. cumulative_displacement is a
+                  SUPPORTING signal only and never proves a switch alone.
+    Censoring (radar loss inside the window): insufficient_samples,
+    insufficient_pre_window, match_end_in_window (loss ran to the window
+    end), radar_drop_mid_window, insufficient_post_window -- any of them
+    sets evaluable=False. The key-hold sampling pause is excused.
+    """
+    if isinstance(win, dict):
+        snap = win
+        samples = snap.get("samples") or []
+        if events is None:
+            events = snap.get("events")
+        if anchor is None:
+            anchor = snap.get("anchor")
+        window = snap.get("window")
+    else:
+        samples, window = win or [], None
+    rows = sorted((_trk_row(s) for s in samples if "ev" not in s),
+                  key=lambda r: r["t"])
+    evs = sorted((e for e in (events or ())
+                  if e.get("ev") and e.get("t") is not None),
+                 key=lambda e: e["t"])
+    if anchor is None:
+        anchor = t_keydown
+    if window is None:
+        window = ((anchor - TRACK_PRE_S, anchor + TRACK_POST_S)
+                  if anchor is not None else
+                  ((rows[0]["t"], rows[-1]["t"]) if rows else (0.0, 0.0)))
+    if anchor is None:
+        anchor = (window[0] + window[1]) / 2.0
+    wlo, whi = float(window[0]), float(window[1])
+
+    marked = [r for r in rows if r["marked"]]
+    for r in marked:
+        r["_p"] = ((r["x"] - r["rx"], r["y"] - r["ry"])
+                   if r["rx"] is not None and r["ry"] is not None
+                   else (r["x"], r["y"]))
+    n_pre = sum(1 for r in marked if r["t"] < anchor)
+    n_post = len(marked) - n_pre
+    gap_ms = (round(max(rows[i + 1]["t"] - rows[i]["t"]
+                        for i in range(len(rows) - 1)) * 1000.0, 1)
+              if len(rows) > 1 else None)
+
+    # ---- censoring ---------------------------------------------------------
+    # The hold blind spot: sampling pauses between keydown and keyup (the
+    # hold sleep blocks the pump, <=500 ms). A stretch fully explained by
+    # that pause is excused; loss beyond it is real radar loss.
+    kd = next((e["t"] for e in evs if e["ev"] == "keydown"), t_keydown)
+    ku = next((e["t"] for e in evs if e["ev"] == "keyup"), None)
+    hold = ((kd, ku + TRACK_HOLD_EXCUSE_S)
+            if kd is not None and ku is not None else None)
+
+    def _stretch(a, b):
+        d = b - a
+        if hold and a < hold[1] and b > hold[0]:
+            d -= min(b, hold[1]) - max(a, hold[0])
+        return d
+
+    censored = None
+    if len(marked) < TRACK_MIN_MARKED:
+        censored = "insufficient_samples"
+    elif n_pre < TRACK_MIN_SIDE \
+            or _stretch(wlo, marked[0]["t"]) >= TRACK_CENSOR_S:
+        censored = "insufficient_pre_window"
+    elif _stretch(marked[-1]["t"], whi) >= TRACK_CENSOR_S:
+        censored = "match_end_in_window"
+    elif any(_stretch(marked[i]["t"], marked[i + 1]["t"]) >= TRACK_CENSOR_S
+             for i in range(len(marked) - 1)):
+        censored = "radar_drop_mid_window"
+    elif n_post < TRACK_MIN_SIDE:
+        censored = "insufficient_post_window"
+
+    res = {"tracker_version": TRACKER_VERSION,
+           "pre_window": [-TRACK_PRE_S, 0.0],
+           "post_window": [0.0, TRACK_POST_S],
+           "window": [round(wlo, 3), round(whi, 3)],
+           "samples_observed": len(rows),
+           "gap_ms": gap_ms,
+           "censored_reason": censored,
+           "evaluable": censored is None,
+           "n_marked": len(marked), "n_marked_pre": n_pre,
+           "n_marked_post": n_post,
+           "marked_frac": (round(len(marked) / len(rows), 3)
+                           if rows else 0.0),
+           "anchor": round(anchor, 3) if anchor is not None else None,
+           "anchor_pos": None, "camera_shift": None,
+           "net_displacement": None, "net_displacement_raw": None,
+           "cumulative_displacement": None,
+           "max_jump": (l3 or {}).get("jump_max"),
+           "marker_id_change": False,
+           "t_onset": None, "t_settled": None,
+           "first_change_latency_ms": None, "post_stability_ms": None,
+           "evidence": None, "switch_candidate": False,
+           "switch_confidence": 0.0, "switch_origin": None,
+           "trace": None,
+           "events": [{"t": round(e["t"], 3), "ev": e["ev"]} for e in evs]}
+
+    if marked:
+        refs = [(r["rx"], r["ry"]) for r in rows
+                if r["rx"] is not None and r["ry"] is not None]
+        if len(refs) >= 2:
+            res["camera_shift"] = round(_dist2(refs[0], refs[-1]), 4)
+        res["net_displacement"] = round(
+            _dist2(marked[0]["_p"], marked[-1]["_p"]), 4)
+        res["net_displacement_raw"] = round(math.hypot(
+            marked[-1]["x"] - marked[0]["x"],
+            marked[-1]["y"] - marked[0]["y"]), 4)
+
+        # identity tags: a single-step jump >= TELEPORT that PERSISTS (next
+        # marked rows stay near the new spot) AND lands >CONFIRM_R from the
+        # tracked segment position is a rebind (mid += 1). A flicker fails
+        # this twice: the jump out never persists, and the jump back lands
+        # on the same segment position it left -- a return, not a rebind.
+        # A sustained [AMBIG, TELEPORT) step away from the segment means the
+        # markers overlap/extremely close -> flagged ambiguous, never id'd.
+        cum, cur_mid, ambig = 0.0, 0, False
+        seg_pos = marked[0]["_p"]
+        marked[0]["mid"] = 0
+        for i in range(1, len(marked)):
+            d = _dist2(marked[i]["_p"], marked[i - 1]["_p"])
+            cum += d
+            ahead = marked[i + 1: i + 3]
+            persisted = bool(ahead) and all(
+                _dist2(m["_p"], marked[i]["_p"]) <= TRACK_CONFIRM_R
+                for m in ahead)
+            if d >= TRACK_TELEPORT:
+                if persisted and _dist2(
+                        marked[i]["_p"], seg_pos) > TRACK_CONFIRM_R:
+                    cur_mid += 1
+                    seg_pos = marked[i]["_p"]
+            elif d >= TRACK_AMBIG:
+                if persisted and _dist2(
+                        marked[i]["_p"], seg_pos) >= TRACK_AMBIG:
+                    ambig = True
+            if _dist2(marked[i]["_p"], seg_pos) < TRACK_CONFIRM_R:
+                seg_pos = marked[i]["_p"]   # drift-following segment anchor
+            marked[i]["mid"] = cur_mid
+        res["cumulative_displacement"] = round(cum, 4)
+        res["marker_id_change"] = cur_mid > 0
+
+        pre_marked = [r for r in marked if r["t"] < anchor]
+        anchor_pos = ((_med(r["_p"][0] for r in pre_marked),
+                       _med(r["_p"][1] for r in pre_marked))
+                      if pre_marked else marked[0]["_p"])
+        res["anchor_pos"] = [round(anchor_pos[0], 4), round(anchor_pos[1], 4)]
+
+        # first SUSTAINED departure from the anchor = onset of the change;
+        # one-off flicker samples cannot onset (median of the next 3 marked
+        # departures must hold >= 75% of the onset radius).
+        onset_i = None
+        for i, r in enumerate(marked):
+            if _dist2(r["_p"], anchor_pos) < TRACK_ONSET_R:
+                continue
+            ahead = [_dist2(m["_p"], anchor_pos) for m in marked[i: i + 3]]
+            if _med(ahead) >= TRACK_ONSET_R * 0.75:
+                onset_i = i
+                break
+        if onset_i is not None:
+            res["t_onset"] = round(marked[onset_i]["t"], 3)
+            if t_keydown is not None:
+                res["first_change_latency_ms"] = round(
+                    (marked[onset_i]["t"] - t_keydown) * 1000.0, 1)
+            # settle: earliest t whose position is never left by >STAB_R for
+            # the rest of the window -- for a slow drift this IS the switch
+            # duration (teleport settles within a sample or two).
+            for j in range(onset_i, len(marked)):
+                pj = marked[j]["_p"]
+                if all(_dist2(m["_p"], pj) <= TRACK_STAB_R
+                       for m in marked[j:]):
+                    res["t_settled"] = round(marked[j]["t"], 3)
+                    res["post_stability_ms"] = round(
+                        (marked[j]["t"] - marked[onset_i]["t"]) * 1000.0, 1)
+                    break
+
+        thresh = (l3 or {}).get("thresh") or JUMP_THRESH
+        if res["marker_id_change"]:
+            res["evidence"] = "teleport"
+        elif res["net_displacement"] is not None \
+                and res["net_displacement"] >= thresh:
+            res["evidence"] = "drift"
+        elif ambig:
+            res["evidence"] = "ambiguous"
+        res["switch_candidate"] = res["evidence"] is not None
+        if res["switch_candidate"]:
+            conf_w = {"teleport": 1.0, "drift": 0.8, "ambiguous": 0.4}
+            res["switch_confidence"] = round(
+                conf_w[res["evidence"]]
+                * (0.35 + 0.65 * res["marked_frac"]), 3)
+            if res["evidence"] == "ambiguous":
+                res["switch_origin"] = "ambiguous"
+            elif not pressed:
+                res["switch_origin"] = "auto"
+            elif t_keydown is None or res["t_onset"] is None:
+                res["switch_origin"] = "unknown"
+            elif res["t_onset"] <= t_keydown:
+                res["switch_origin"] = "auto"
+            else:
+                res["switch_origin"] = "lb"
+
+    # tag the row standing at each event marker, then freeze the trace
+    for e in evs:
+        nxt = next((r for r in rows if r["t"] >= e["t"]), None)
+        if nxt is not None and nxt.get("ev") is None:
+            nxt["ev"] = e["ev"]
+    res["trace"] = [[round(r["t"], 3),
+                     (r.get("mid") if r["marked"] else None),
+                     (round(r["x"], 3) if r["x"] is not None else None),
+                     (round(r["y"], 3) if r["y"] is not None else None),
+                     r["conf"], r.get("ev")] for r in rows]
+    return res
+
+
+TRACKER_RECORD_KEYS = ("tracker_version", "pre_window", "post_window",
+                       "samples_observed", "gap_ms", "switch_candidate",
+                       "switch_confidence", "switch_origin",
+                       "censored_reason", "evaluable")
+
+
+def _tracker_defaults():
+    """The T-106 records.jsonl keys, present from record creation (no-gap
+    convention): defaults until tracker_evaluate runs -- skipped trials keep
+    them because the observation window never formed."""
+    return {"tracker_version": TRACKER_VERSION,
+            "pre_window": [-TRACK_PRE_S, 0.0],
+            "post_window": [0.0, TRACK_POST_S],
+            "samples_observed": None, "gap_ms": None,
+            "switch_candidate": False, "switch_confidence": None,
+            "switch_origin": None, "censored_reason": None,
+            "evaluable": False}
+
+
+def apply_tracker_result(rec, res):
+    """Copy the ten tracker record keys to the record's top level and attach
+    the full result as rec['tracker'] (metrics, onset/settle, camera_shift,
+    per-row trace with identity tags, events). Diagnostic only."""
+    for k in TRACKER_RECORD_KEYS:
+        rec[k] = res.get(k)
+    rec["tracker"] = res
+    return rec
+
+
 def new_record(idx, trial, t_wall=None):
-    """Base per-trial record incl. the T1-r6 D-44 instrumentation keys
-    (all present from the start; populated as the trial unfolds)."""
-    return {"i": idx, "kind": trial["kind"], "hold_ms": trial["hold_ms"],
-            "button": ((trial.get("button") or "LB")
-                       if trial["kind"] == "press" else None),
-            "arm": trial.get("arm"), "recheck": bool(trial.get("recheck")),
-            "t_cmd": None, "t_wall": t_wall or time.strftime("%H:%M:%S"),
-            "t_decide": None, "t_gate": None, "t_keydown": None,
-            "t_keyup": None, "t_frame_capture": None, "t_response_first": None,
-            "gate_at_decide": None, "gate_at_keydown": None,
-            "gate_changed": None,
-            "kinematics_decide": None, "kinematics_keydown": None,
-            "reason": None,
-            "l1_command_issued": False, "l2_vigem_submitted": None,
-            "l2_error": None, "contaminated": None, "l3": None,
-            "response": None}
+    """Base per-trial record incl. the T1-r6 D-44 instrumentation keys and
+    the T-106 tracker keys (all present from the start; populated as the
+    trial unfolds)."""
+    rec = {"i": idx, "kind": trial["kind"], "hold_ms": trial["hold_ms"],
+           "button": ((trial.get("button") or "LB")
+                      if trial["kind"] == "press" else None),
+           "arm": trial.get("arm"), "recheck": bool(trial.get("recheck")),
+           "t_cmd": None, "t_wall": t_wall or time.strftime("%H:%M:%S"),
+           "t_decide": None, "t_gate": None, "t_keydown": None,
+           "t_keyup": None, "t_frame_capture": None, "t_response_first": None,
+           "gate_at_decide": None, "gate_at_keydown": None,
+           "gate_changed": None,
+           "kinematics_decide": None, "kinematics_keydown": None,
+           "reason": None,
+           "l1_command_issued": False, "l2_vigem_submitted": None,
+           "l2_error": None, "contaminated": None, "l3": None,
+           "response": None,
+           "tracker": None}
+    rec.update(_tracker_defaults())
+    return rec
 
 
 def finalize_trial(rec):
@@ -962,6 +1357,7 @@ def main() -> int:
     samples = []           # {"t","ok","marker","ball","own"} -- light, whole run
     crops = []             # (t, bgr crop) -- heavy, pruned to ~last 4 s
     records = []
+    tracker = SwitchTracker()   # T-106 diagnostic ring (never feeds verdicts)
     pad = None
     kb = None
     t0 = time.perf_counter()
@@ -978,6 +1374,15 @@ def main() -> int:
         samples.append({"t": t, "ok": bool(res.get("ok")), "marker": mk,
                         "ball": res.get("ball") if res.get("ok") else None,
                         "own": own})
+        # T-106: camera reference = own-team centroid (most stable), else ball
+        ref = None
+        if res.get("ok"):
+            if len(own) >= 3:
+                ref = {"x": _med(b["x"] for b in own),
+                       "y": _med(b["y"] for b in own)}
+            elif res.get("ball"):
+                ref = res["ball"]
+        tracker.push(t, mk, ok=bool(res.get("ok")), ref=ref)
         crops.append((t, cv2.cvtColor(crop_radar(frame, RADAR_BOX), cv2.COLOR_RGB2BGR)))
         if len(crops) > 6 * args.poll_hz + 8:
             del crops[: len(crops) - int(6 * args.poll_hz)]
@@ -1151,10 +1556,12 @@ def main() -> int:
                         pad.press_button(button=BTN[btn_name])
                         pad.update()
                         rec["t_keydown"] = round(time.perf_counter() - t0, 3)
+                        tracker.mark_event(rec["t_keydown"], "keydown")
                         time.sleep(trial["hold_ms"] / 1000.0)
                         pad.reset()
                         pad.update()
                         rec["t_keyup"] = round(time.perf_counter() - t0, 3)
+                        tracker.mark_event(rec["t_keyup"], "keyup")
                         rec["l2_vigem_submitted"] = True
                     except Exception as exc:  # ViGEm/driver failure = layer 2
                         rec["l2_vigem_submitted"] = False
@@ -1165,6 +1572,18 @@ def main() -> int:
                 _pump(max(AFTER3_WIN[1] + 0.15, CONTAM_POST_S + 0.05))
 
                 rec["l3"] = l3_evaluate(samples, t_cmd, jump_thresh=args.jump_thresh)
+                # T-106 diagnostic tracker around the keydown (t_cmd for
+                # controls): observes + records only, never feeds the verdict.
+                t_anchor = (rec["t_keydown"] if rec["t_keydown"] is not None
+                            else t_cmd)
+                apply_tracker_result(
+                    rec,
+                    tracker_evaluate(
+                        tracker.snapshot(t_anchor),
+                        t_keydown=rec["t_keydown"],
+                        pressed=(trial["kind"] == "press"
+                                 and rec["l2_vigem_submitted"] is True),
+                        l3=rec["l3"]))
                 finalize_trial(rec)
                 rec["contaminated"] = (trial_contaminated(kb.events, t_cmd)
                                        if kb is not None else None)

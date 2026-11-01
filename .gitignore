@@ -35,3 +35,13 @@ agent_logs/
 .serena/
 _sandbox/
 .orchestrator/RUNS.jsonl
+# publish hygiene: bulky run artifacts stay local (private repo, no data push)
+out/
+agent_logs/
+external/
+__pycache__/
+.devin/
+
+# keep device-specific local configs out
+devin-credentials*
+*.local.toml

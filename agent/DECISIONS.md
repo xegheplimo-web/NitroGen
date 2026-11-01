@@ -693,3 +693,23 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - **Metric fix kèm:** `replay_pickball.py:static_stretch_frames` có off-by-one (seed run=[k]
   đếm cả frame trước run + chấp nhận run 2-frame) — đã sửa; baseline legacy đo lại đúng là
   33.5%/51.5% (con số "15%" trong D-31 là metric subset khác).
+
+## D-34 — T1-r3 live verdict: FAIL_L3, hold=200-alone không đủ; report.json clobber bug (01/11 16:30)
+
+- **Setup:** `actuator_test.py --condition defense --holds 200 --reps 20` (KHÔNG alt-button — RB đã
+  chứng minh useless 0/5 ở T1-r2). Radar pick_ball đã fix (D-33, commit 8237ca3).
+- **Run:** 23 records thu được (12 press + 11 control) trước khi radar lost ở trial 20 →
+  `--wait-match 600` timeout → NO_MATCH exit.
+- **Kết quả (rebuild từ records.jsonl):** press **2/10 = 20.0%** vs control **2/11 = 18.2%**,
+  delta **+0.018** (gate PARTIAL > +0.10) → **FAIL_L3**. L2 sạch (0 failure, 0 missing).
+  2/23 trials contaminated (kb monitor bắt được).
+- **Kết luận:** hold=200 đơn lẻ KHÔNG tạo hiệu lực thống kê (khác T1-r2 36.8% — sample nhỏ,
+  không stable). Hypothesis "tap ngắn cycling" chưa đủ bằng chứng sống sót qua gate.
+- **Report.json CLOBBER BUG (L670-672 + 2 zombie):** khi radar lost trong trials loop,
+  code dùng `break` → records vẫn giữ qua `_finish(records, summary, 0)` — AN TOÀN.
+  Nhưng 2 zombie process từ run cũ (PID 30396, 26632) ghi report.json CLOBBER lên report
+  của Run A → verdict NO_MATCH sai. Fix: kill toàn bộ process tree qua `powershell` trước
+  mỗi launch (Windows không tự kill grandchildren qua bash → env → tee → python).
+- **Roadmap:** T1-r4 cần strategy mới: press-gating theo phase cụ thể (narrow window),
+  hoặc marker-tracking approach thay vì blast LB theo schedule.
+

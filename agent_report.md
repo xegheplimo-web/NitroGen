@@ -1,160 +1,199 @@
-# Agent Report — T-106: Slow-switch tracker (diagnostic layer ONLY)
+# Agent Report — T-105: Matchmaker FSM (safe menu/match supply; fail-closed)
 
-## Status: DONE — implemented + unit-verified (152 tests green; live trials NOT run, per card)
+## Status: DONE — implemented + unit-verified (175 tests green; live runs NOT attempted, per card)
 
-Sếp-observed ground truth: the LB press DOES switch players, but SLOWLY — the cursor
-drifts onto the new player over ~1–2 s, so the instant `jump_max ≥ 0.25` check reads
-`switch_detected=false` while the radar plainly walked. This card adds a pure-diagnostic
-tracker around the keydown. **Nothing in the primary metric path changed**: `JUMP_THRESH`
-(0.25), `l3_evaluate` semantics, `window_median` min_n=3, `defense_context` gates
-(D-37/D-38), `summarize`/verdict logic, champion/policy files — all untouched.
+Two T-104 campaigns starved at 11–13/45 records because no match was available when
+the trial window opened. T-105 adds a deterministic FSM that walks the game from
+whatever screen it is on to an active match — pressing only the one press class
+PhaseSkipper already verifies — then returns control to the actuator/orchestrator.
+**No existing file was touched**: the module is additive, pure-stdlib, and injects
+all I/O (`snapshot_fn`, `press_b_fn`) so it is testable without game, pad, OCR, or
+radar dependencies (same pattern as `agent/defense_controller.py`).
 
-## What changed (file:function)
+## Files
 
-### `agent/actuator_test.py` (additive only, ~+452 lines)
+- `agent/matchmaker_fsm.py` (new, ~540 lines incl. docstrings) — the FSM + config +
+  a `__main__` synthetic smoke demo (`python agent/matchmaker_fsm.py`, no game needed).
+- `agent/matchmaker_fsm_test.py` (new, 23 tests) — all spec-mandated cases on
+  synthetic snapshots with injected `t` (deterministic, sleep-free).
+- `agent_report.md` (this file).
 
-- **module docstring** — T-106 paragraph documenting the layer + updated the
-  importable-core list. imports: `collections.deque`.
-- **tunables** — `TRACKER_VERSION="t106.v1"`, `TRACK_PRE_S/TRACK_POST_S=3.5`,
-  `TRACK_KEEP_S=9.0`, `TRACK_TELEPORT=0.10`, `TRACK_AMBIG=0.04`,
-  `TRACK_CONFIRM_R=0.08`, `TRACK_ONSET_R=0.08`, `TRACK_STAB_R=0.03`,
-  `TRACK_CENSOR_S=0.6`, `TRACK_MIN_SIDE=2`, `TRACK_MIN_MARKED=3`,
-  `TRACK_HOLD_EXCUSE_S=0.15`, `TRACK_EVENT_DEDUP_S=0.5`. All primary tunables
-  (`JUMP_THRESH`, windows, `PASS_MIN`, `DEF_*`, `CONTAM_*`) untouched.
-- **NEW `class SwitchTracker`** — ring buffer (`deque`, pruned to `keep_s`)
-  of radar observations. `push(t, marker, ok, ref)` stores
-  `{t,x,y,conf,rx,ry}`: monotonic obs time, normalized marker position (None =
-  lost), tracking confidence (1.0/0.0), camera reference point (own-blob
-  centroid, else ball). `mark_event(t, name)` injects `{t,ev}` keydown/keyup
-  markers into the same buffer; same-name duplicates inside
-  `TRACK_EVENT_DEDUP_S` (0.5 s) are dropped keeping the first.
-  `snapshot(anchor)` freezes the ±3.5 s window, **sorted by t** (out-of-order
-  safe), as `{anchor, window, samples, events}`.
-- **NEW `tracker_evaluate(win, events, anchor, t_keydown, pressed, l3)`** —
-  the per-trial evaluator. Positions are camera-compensated (marker − ref) so
-  whole-radar translation is not a switch. Identity tags (`mid`) are assigned
-  here, not on push: a rebind needs the persistence lookahead a streaming
-  assigner cannot do (flicker p99 = 0.70 radar-frac would mint false rebinds).
-  Rebind = one step ≥ `TRACK_TELEPORT` that persists (next ≤2 marked rows
-  within `TRACK_CONFIRM_R`) AND lands >`CONFIRM_R` from the tracked segment
-  position — a flicker fails twice (jump-out never persists; jump-back lands
-  on the same segment, a return not a rebind). A sustained step in
-  [`TRACK_AMBIG`, `TELEPORT`) away from the segment = markers
-  overlap/extremely close → `ambiguous` evidence, never an id.
-- **NEW `_trk_row`, `_dist2`** — row normalizer (accepts tracker rows and raw
-  radar rows `{t,ok,marker,ball}`) + hypot on tuples.
-- **NEW `TRACKER_RECORD_KEYS`, `_tracker_defaults()`,
-  `apply_tracker_result(rec, res)`** — the ten records.jsonl keys are copied
-  to the record top level; the full result (metrics + trace) is attached as
-  `rec["tracker"]`.
-- **`new_record`** — gains the ten tracker keys (via `_tracker_defaults()`,
-  all present from creation per the no-gap convention) + `"tracker": None`.
-  Skipped trials keep the defaults: `evaluable=False`, everything else None —
-  the observation window never formed.
-- **`main()`** — instantiates `tracker` beside `samples`; `_sample_once`
-  pushes every radar sample with ref = own-blob centroid (≥3 own blobs, most
-  stable) else ball; keydown/keyup event markers stamped right after the
-  `t_keydown`/`t_keyup` records; after `l3_evaluate` the trial evaluates the
-  tracker window anchored on `t_keydown` (`t_cmd` for controls) with
-  `pressed = (kind=="press" and l2_vigem_submitted is True)`, then
-  `apply_tracker_result` — before `finalize_trial` (unchanged). No other live
-  logic touched.
+No other files. No `.devin/**`, no git commits, no pip installs. `git status`
+shows only the two new `??` files.
 
-### `agent/actuator_test_test.py` (+14 tests, class `TestSlowSwitchTracker`)
+## States (`MATCHMAKER_STATES`, all exported as module constants)
 
-Synthetic ~15 Hz tracks around a keydown at t=10.0 (helpers `_track`,
-`_row`, `_snap`, `_eval`), one test per spec case + supporting rules.
+    UNKNOWN -> MENU -> MATCH_SETUP -> MATCHMAKING -> LOADING -> IN_MATCH
+                       -> MATCH_END -> RECOVERY -> MENU (next supply cycle)
+    terminal side states: OWNER_APPROVAL_REQUIRED, PARKED
 
-## Metrics produced per trial (all inside `tracker` block; the ten record keys are the subset)
+`UNKNOWN` is the boot/unclassified state — the FSM never *acts* from it and parks
+if evidence stays unclassifiable. `PARKED` and `OWNER_APPROVAL_REQUIRED` are
+terminal: no auto-exit, control returns to the owner.
 
-| field | meaning |
+## Signal model (what a snapshot carries — no arbitrary OCR)
+
+    {"t": float|None, "focused": bool, "radar_ok": bool, "marker": bool,
+     "ball": bool, "n": int|None, "phase": str|None, "required_input": str|None}
+
+- `radar_ok`/`marker`/`ball` = `radar.extract()` presence fields (`marker` = the '+'
+  cursor blob → live match; `ball` = ball candidate present). A raw `extract()`
+  dict may alternatively be passed under `"radar"` — fields are derived from it.
+- `phase` = a `PhaseSkipper.match_prompt` label only (the proven vocabulary —
+  `bo qua`, `het hiep`, `xac nhan`, …, 15 labels total, exported `KNOWN_PHASES`).
+  Any other string is out-of-vocabulary → unclassifiable → fail-closed.
+- `required_input` = harness hint naming the key the current screen demands.
+  `None`/`"A"`/`"B"`/`"ADVANCE"` are in-allowlist; **START/BACK/d-pad/stick →
+  OWNER_APPROVAL_REQUIRED**: audit record logged, zero presses, FSM parks.
+- `focused` absent → treated as NOT focused (fail-closed default).
+- `t` absent → FSM uses its own monotonic clock (and never mixes the two).
+
+Observation classes: `live` (radar_ok & marker) | `prompt:<label>` | `blank`
+(focused, no radar, no prompt) | `focus_lost` | `no_signal` | `unknown`
+(out-of-vocabulary or self-contradictory evidence, e.g. marker/ball with
+radar_ok=False).
+
+## Transition rules (evidence → candidate, context-resolved)
+
+Prompt labels resolve with a match-context flag (`pre` / `in` / `post`):
+
+| context | `bo qua`/`skip`/`xem lai`/`replay`/`het hiep`/`hiep 1`/`hiep 2` | `tiep tuc`/`continue`/`nhan nut`/`xac nhan`/`doi hinh`/`bat dau` |
+|---|---|---|
+| pre-match | `LOADING` (entrance walkouts, period banners) | `MATCH_SETUP` (lineup/confirm/press-any-key boards) |
+| in-match | `IN_MATCH` (halftime/sub/replay waiting screens — match continues) | `MATCH_END` (result boards) |
+| post-match | `RECOVERY` (highlights/cards on the walk back) | `MATCH_END` |
+
+Blank evidence: `MENU` stays `MENU`; `MATCH_SETUP`/`MATCHMAKING` blank →
+`MATCHMAKING` (search spinner is a promptless wait); `LOADING` blank stays
+`LOADING` (loading bar); `MATCH_END`/`RECOVERY` blank ≥ `recovery_blank_s` (8 s)
+→ `MENU` (post-match interstitials are <1 s; a sustained blank = the menu is
+back); `IN_MATCH` blank → no candidate — feeds the radar-loss guard instead.
+
+**Hysteresis**: every state change needs ≥`stable_frames` (2) consecutive
+identical observations; a single divergent frame resets the pending count. The
+same edge-debounce guards every fail input (focus, signal, unclassifiable).
+
+## Action allowlist matrix (the ONLY press = `press_b_fn("advance")`)
+
+The one executable action is the verified continue/skip press PhaseSkipper
+performs (its `KEY`, gamepad-A on the virtual pad); the ticket's `press_b_fn`
+callback name is kept. It fires only when **(a)** the observed label is in the
+current state's set below, **(b)** the screen has been stable ≥2 steps
+(PhaseSkipper's WAIT_CONFIRMED rule), **(c)** the global `press_cooldown_s`
+(3 s) elapsed, **(d)** no disallowed `required_input` is present on that screen.
+
+| state | pressable labels |
 |---|---|
-| `tracker_version` | `"t106.v1"` |
-| `pre_window` / `post_window` | configured offsets `[-3.5, 0.0]` / `[0.0, 3.5]` vs anchor |
-| `samples_observed` | rows inside the window (marked + lost) |
-| `gap_ms` | largest inter-row timestamp gap inside the window (ms) |
-| `net_displacement` | ‖p′_last − p′_first‖ over marked rows (camera-compensated) |
-| `net_displacement_raw` | same without camera compensation (transparency) |
-| `cumulative_displacement` | Σ‖p′ᵢ − p′ᵢ₋₁‖ — **SUPPORTING only, never standalone proof** |
-| `max_jump` | mirrors `l3.jump_max` verbatim (legacy computation kept) |
-| `marker_id_change` | ≥1 confirmed persisted rebind (identity tag count >1) |
-| `first_change_latency_ms` | (t_onset − t_keydown)·1000; t_onset = first *sustained* departure ≥`TRACK_ONSET_R` from the pre-anchor (median of next-3 ≥ 75% radius, flicker-proof). None for controls / no onset. Negative = onset pre-keydown |
-| `post_stability_ms` | onset → settled duration: earliest t whose position is never left by >`TRACK_STAB_R` for the rest of the window. **This is the slow-switch duration metric** (teleport ≈ 0, drift ≈ drift time). None if never settles |
-| `t_onset` / `t_settled` / `anchor` / `anchor_pos` | timestamps + segment anchor used |
-| `camera_shift` | net translation of the camera reference itself |
-| `n_marked` / `n_marked_pre` / `n_marked_post` / `marked_frac` | coverage stats |
-| `evidence` | `teleport` \| `drift` \| `ambiguous` \| None — drives the candidate |
-| `switch_candidate` | evidence present: rebind OR net ≥ thresh OR sustained ambiguous-band step |
-| `switch_confidence` | evidence weight (teleport 1.0 / drift 0.8 / ambiguous 0.4) × (0.35 + 0.65·marked_frac), else 0.0 |
-| `switch_origin` | `lb` (onset > keydown, pressed) \| `auto` (onset ≤ keydown, or unpressed/control — game switched on its own) \| `ambiguous` (overlap evidence only) \| `unknown` (candidate but onset/keydown indeterminate) \| None |
-| `censored_reason` | see matrix below; None when clean |
-| `evaluable` | tracker-evaluable = no censor (**top-level, tracker-only**; `l3.evaluable` untouched) |
-| `trace` | per-row `[t, mid, x, y, conf, ev]` + `events` list — the ring contents for post-hoc review |
+| MENU, MATCHMAKING, UNKNOWN, OAR, PARKED | — none — |
+| MATCH_SETUP | all labels except LOADING set (lineup/confirm boards) |
+| LOADING | LOADING set (entrance/period-banner skips) |
+| IN_MATCH | all labels except END set (replay/halftime/sub skips) |
+| MATCH_END | END set (result boards) |
+| RECOVERY | all labels |
 
-## Censoring matrix (any hit → `evaluable=False`, metrics still computed on what was seen)
+Press-once per screen instance: a changed `(obs, phase)` evidence key = a new
+screen (fresh press budget); the same key = one continuous screen. If a pressed
+screen never advances, up to `max_retries` (3) presses at `press_retry_s` (4 s)
+spacing, then `PARKED` (`retries_exhausted`) — the bounded-retry watchdog.
 
-| `censored_reason` | trigger |
+## Fail-closed guards (all → `PARKED` + `fsm_fail` audit row; never a guessed press)
+
+| reason code | trigger |
 |---|---|
-| `insufficient_samples` | < 3 marked rows in the whole window |
-| `insufficient_pre_window` | < 2 marked rows pre-anchor, or ≥0.6 s unmarked leading stretch (no anchor/no pre context → lb-vs-auto unresolvable) |
-| `match_end_in_window` | ≥0.6 s unmarked stretch reaching the post-window end (radar died and never returned — match end/cutscene) |
-| `radar_drop_mid_window` | ≥0.6 s unmarked stretch strictly inside the window (radar loss with recovery) |
-| `insufficient_post_window` | < 2 marked rows post-anchor |
+| `FSM_REASON_FOCUS_LOST` | `focused` ≠ True for ≥2 consecutive snapshots |
+| `FSM_REASON_SIGNAL_LOST` | snapshot_fn None/crash for ≥2 snapshots spanning ≥`signal_lost_s` (undated → frame count alone) |
+| `FSM_REASON_UNKNOWN_STATE` | unclassifiable evidence ≥2 consecutive snapshots |
+| `FSM_REASON_RADAR_LOST` | `IN_MATCH` + unexplained no-radar ≥2 frames spanning ≥`radar_lost_s` (5 s) |
+| `FSM_REASON_DWELL_TIMEOUT` | `now − state_entered_t > dwell_s[state]` (MENU 120 s, SETUP 180 s, MATCHMAKING 300 s, LOADING 180 s, IN_MATCH 1800 s, MATCH_END 240 s, RECOVERY 120 s, UNKNOWN boot 30 s) |
+| `FSM_REASON_RETRIES_EXHAUSTED` | 3 advance presses against one unchanged screen |
+| `FSM_REASON_OWNER_INPUT` | `required_input` outside {A/B/ADVANCE} ≥2 snapshots → `OWNER_APPROVAL_REQUIRED` |
 
-The key-hold blind spot is **excused**: sampling pauses between keydown and
-keyup (the hold sleep, ≤500 ms +0.15 s margin); only stretch length *beyond*
-the hold overlap counts toward censoring. `gap_ms` still reports the raw
-maximum (hold gap included) — honest stream description.
+Late/duplicate snapshots (`t` ≤ last accepted `t`) are dropped before anything
+else — no transition, no press, `action="dedup"` audit row.
 
-## Test counts (exact command run)
+## Public API (contract, as spec'd)
 
-    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest discover -s agent -p "*test*.py" -v
-      → Ran 152 tests — OK (skipped=7). 138 baseline + 14 new, 0 failures.
-    E:/NitroGen-main/.venv/Scripts/python.exe agent/actuator_test.py --help → parses.
-    git status --short → ONLY `M agent/actuator_test.py`, `M agent/actuator_test_test.py`, `M agent_report.md`.
+    fsm = MatchmakerFSM(snapshot_fn, press_b_fn, config=MatchmakerConfig(...), log_path=...)
+    new_state, action, audit_row = fsm.step(snapshot)
+    result = fsm.run(seconds, poll_hz=5, stop_on_match=True)
+    # -> {"final_state", "transitions", "owner_approval_required"} (+ "reason" when parked)
 
-Baseline before changes: 138 tests, same 7 skips — no regressions.
+`run` polls `snapshot_fn`, steps, and stops early on a terminal state or (default)
+the moment `IN_MATCH` is reached — control returns to the orchestrator, which is
+the point of the run. `log_path` streams every audit row to jsonl.
 
-## GPT-specified test case → test name mapping
+Audit row (every step; transition/fail rows also land in `fsm.transitions`):
+
+    {"t": .., "from_state": .., "to_state": ..,
+     "evidence": {"marker": .., "ball": .., "phase": .., "radar_ok": .., "focused": ..},
+     "action": "observe" | "press_advance" | "dedup" | "fsm_fail"
+               | "owner_approval_required" | "parked",
+     "action_result": "ok" | "pressed" | "cooldown" | "not_allowed" | "wait_confirm"
+                      | "pressed_wait" | <reason code> | <required input> | "error:.."}
+
+## Spec → test mapping (23 tests)
 
 | spec case | test |
 |---|---|
-| no-switch baseline | `test_no_switch_baseline` |
-| slow-switch (gradual drift crossing 0.25 cumulative) | `test_slow_switch_gradual_drift` (also asserts `l3_evaluate` misses it — the bug this layer diagnoses) |
-| immediate switch | `test_immediate_switch_teleport` |
-| marker overlap (ambiguous) | `test_marker_overlap_ambiguous` |
-| radar dropout mid-window (CENSORED) | `test_radar_dropout_mid_window_censored` |
-| out-of-order timesteps | `test_out_of_order_timesteps` |
-| camera move (whole-radar translation) | `test_camera_move_translation` |
-| game auto-switch outside our LB window (origin=auto) | `test_auto_switch_outside_lb_window` (press-trial pre-keydown rebind + control-trial variant) |
-| duplicate keydown events | `test_duplicate_keydown_events` |
-| match-end inside window (CENSORED) | `test_match_end_inside_window_censored` |
-| cumulative is supporting, never standalone | `test_cumulative_never_standalone_proof` |
-| record schema (all 10 keys from creation + skipped defaults + JSONL-serializable) | `test_tracker_record_schema` |
-| ring prune/sort/event separation | `test_ring_snapshot_prunes_sorts_separates` |
-| flicker mints no rebind (0.70-frac noise floor) | `test_single_sample_flicker_not_a_rebind` |
+| MENU→MATCH_SETUP→MATCHMAKING→LOADING→IN_MATCH | `TestHappyPath.test_full_chain_menu_to_in_match` (also asserts transition rows + 2 advances) |
+| hysteresis rejects single-frame noise | `TestHysteresis.test_single_frame_noise_rejected` + `test_two_stable_frames_accept` |
+| B-press allowlist, safe screens only | `TestAllowlist.test_no_presses_in_menu_or_matchmaking`, `test_only_advance_press_class_ever_sent`, `test_midmatch_waiting_prompt_pressed` |
+| START-triggering snapshot → OAR, 0 disallowed presses | `TestOwnerApproval.test_start_hint_parks_without_press`, `test_dpad_hint_also_owner_lane`, `test_hint_suppresses_press_on_same_screen` |
+| radar dropout → park + fail-closed | `TestFailClosed.test_radar_dropout_mid_match_parks` |
+| focus loss → park | `TestFailClosed.test_focus_loss_parks` (incl. 1-frame debounce-then-recover) |
+| state dwell timeout → park | `TestFailClosed.test_dwell_timeout_parks` |
+| duplicate/late snapshots, no duplicate presses | `TestDuplicates.test_duplicate_and_late_snapshots_no_extra_press` + `test_press_once_per_screen_instance` |
+| match-end → RECOVERY | `TestMatchEndRecovery.test_match_end_to_recovery_to_menu` (…→MENU→fresh cycle) |
+| unknown/unclassifiable → park | `test_unknown_phase_label_parks`, `test_contradictory_radar_evidence_parks` |
+| watchdog bounded retries ≤3 → park | `TestFailClosed.test_retries_bounded_then_park` (exactly 3 presses) |
+| capture loss → park | `TestFailClosed.test_signal_loss_parks` |
+| run() contract | `TestApiContract.test_run_returns_contract_dict` |
+| audit row schema | `TestApiContract.test_audit_row_schema` |
+| raw radar.extract() snapshot | `TestApiContract.test_nested_radar_dict_snapshot` |
+| exports | `TestApiContract.test_exports` |
+
+## Test counts (exact commands run)
+
+    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest agent.matchmaker_fsm_test -v
+      → Ran 23 tests — OK.
+    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest discover -s agent -p "*test*.py"
+      → Ran 175 tests — OK (skipped=7). 152 baseline + 23 new, 0 regressions.
+    E:/NitroGen-main/.venv/Scripts/python.exe -m py_compile agent/matchmaker_fsm.py agent/matchmaker_fsm_test.py → exit 0
+    E:/NitroGen-main/.venv/Scripts/python.exe agent/matchmaker_fsm.py
+      → synthetic demo: UNKNOWN→MENU→MATCH_SETUP→MATCHMAKING→LOADING→IN_MATCH, final IN_MATCH.
+    git status --short → only ?? agent/matchmaker_fsm.py, ?? agent/matchmaker_fsm_test.py.
+
+Baseline before changes: 152 tests, 7 skips — unchanged.
 
 ## Assumptions / design choices (documented, open to review)
 
-- `switch_origin` for a detected switch on a **failed-submission** press
-  (`l2_vigem_submitted=False`) resolves to `auto` (our LB never reached the
-  game; any switch is game-caused). RB probes are `pressed` trials like LB —
-  `lb` reads as "our commanded press" for either shoulder.
-- `evaluable` at record top level is the **tracker** evaluability (per card's
-  key list); `l3.evaluable` inside the `l3` block keeps its meaning. Nothing
-  downstream reads the top-level key (`summarize`, verify scripts use `l3.*`).
-- `switch_candidate`/`origin` are still computed on censored trials (partial
-  data is informative) — `evaluable=False` is the trust flag; consumers must
-  check it before counting.
-- A *sustained* [0.04, 0.10) step is inherently ambiguous (can't distinguish
-  an overlapping-marker rebind from cursor noise) — flagged `ambiguous` for
-  human review rather than silently dropped; never mints an identity change.
-- `post_stability_ms` is defined as onset→settled latency (the "how slow was
-  the switch" number), not the duration of post-change stability.
-- Trace rows (~100/record) are embedded in `tracker.trace` — records.jsonl
-  grows ~4 KB/trial, acceptable for a diagnostic layer and makes each record
-  self-contained for post-hoc review.
-- Live trials intentionally NOT run (orchestrator owns them). The live wiring
-  is additive-only: `tracker.push` in `_sample_once`, two `mark_event` stamps,
-  one evaluate+apply after `l3_evaluate`. `--no-press`, `--condition defense`,
-  factorial and legacy designs all flow through the same path.
+- **`marker` alone (not `ball`) gates `live`**: BallPicker deliberately drops
+  static balls during dead-ball freezes ("no pick beats wrong ball"), so
+  `ball=False` is legal mid-match; the '+' cursor is the reliable live signal.
+  Contradictory evidence (marker/ball without radar_ok) is *untrusted*, not
+  downgraded — parks as `unknown_state`.
+- **`radar_ok` without `marker`** is *not* live (lineup dots can render pre-kickoff);
+  it falls into `blank` handling — in-match that feeds the radar-loss guard,
+  elsewhere it's a normal menu/spinner frame.
+- **Mid-match waiting screens stay `IN_MATCH`**: halftime/sub/replay prompts are
+  inside the match session; only END-set prompts mean `MATCH_END`. This keeps
+  supply semantics clean (a halftime board is not a new match).
+- **MENU and MATCHMAKING get zero presses**: real FO4 menu navigation needs
+  stick/d-pad (owner lane); the search spinner is not ours to touch. The chain
+  advances by *observing* boards the game surfaces and pressing them from the
+  state they belong to — never from MENU.
+- **Undated snapshots in a dated stream keep the last known `t`** for
+  duration-permissive timers (dwell, retry pacing, menu-conclusion) — undated
+  evidence can't prove elapsed time, so it neither extends nor triggers those.
+  Safety timers (`signal_lost`, `radar_lost`) instead read the span as
+  unbounded → they fire on their frame-debounce alone. Both are the fail-closed
+  direction for their respective guards.
+- **`required_input` suppresses even the safe press on that screen** — a board
+  that needs START must not get an A press while the OAR transition confirms.
+- **Retries re-press the unchanged screen** (bounded ≤3, spaced ≥`press_retry_s`),
+  per the ticket's watchdog clause — narrower than PhaseSkipper's
+  never-re-press-stalled rule, on purpose: a press eaten by the game is worth a
+  bounded retry; a screen that ignores all 3 is a stuck condition → park.
+- **Live trials intentionally NOT run** (orchestrator owns them). The module is
+  standalone-importable — `python agent/matchmaker_fsm.py` runs a synthetic
+  smoke demo; no interactive CLI or real pad needed.

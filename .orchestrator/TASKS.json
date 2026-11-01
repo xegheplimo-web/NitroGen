@@ -171,6 +171,15 @@
    "status": "todo",
    "assignee": "devin",
    "spec": "Sau baseline: người chơi sửa tình huống bot thất bại (data trong Open Soccer); mỗi case log reason; dùng làm DATA chứ KHÔNG RL; trước khi dùng phải qua QA T-109."
+  },
+  {
+   "id": "T-117",
+   "title": "Integrate controller-overlay dataset toolkit (staged ZIP, Windows-ported, adapted)",
+   "priority": "P0",
+   "status": "in_progress",
+   "assignee": "devin",
+   "spec": "docs/CONTROLLER_DATASET_AUDIT_PLAN.md + card _prompts/T-117.md — port 5 modules (core/pipeline/storage/quality/export_adapter) to agent/overlay_extract/, msvcrt lock replacing fcntl, button map via overlay_profile.yaml (unmapped -> staging, never coerced), resample preserves sub-frame presses, validity_mask kept, tests ported to unittest (+>=20), train-gru mask support is a SEPARATE follow-up card.",
+   "dispatch_note": "proc_a36e730d1e77 worktree task/T-117"
   }
  ],
  "backlog": []

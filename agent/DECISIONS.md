@@ -823,3 +823,11 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - **Next:** Devin T-101 audit độc lập đã launch (swe-2-max, timeout 3600s, log
   E:/NitroGen-main-worktrees/_logs/T-101-verify.log). Integrate findings → thiết kế T1-r6.
 
+
+
+> **CORRECTION (01/11 ~17:58):** the D-40 "Next" line claimed the Devin T-101 audit was launched —
+> it was NOT: launch failed with `Error: Not logged in` (devin.exe auth status confirms; no
+> DEVIN_API_KEY). T-101 is BLOCKED pending user-side `devin.exe auth login`. Worktree T-101 was
+> also found broken for Windows git (POSIX gitdir from WSL-era creation) — repaired in place
+> (relative gitdir, verified 2b22025 clean both forms). Kit smoke-test re-run after launcher
+> patches: ALL GREEN 84/84. No 3rd automated launch attempt per kit rule.

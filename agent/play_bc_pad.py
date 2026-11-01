@@ -43,6 +43,7 @@ sys.path.insert(0, str(REPO))
 
 from nitrogen.fc_env import DxgiCapture, find_window, foreground_title  # noqa: E402
 from nitrogen.shared import BUTTON_ACTION_TOKENS  # noqa: E402
+from agent.stage_timings import StageTimer  # noqa: E402
 
 try:  # keep the runner usable even if the phase helper cannot be imported
     from phase_skip import PhaseSkipper  # noqa: E402
@@ -162,6 +163,7 @@ def main() -> int:
                     help="DefenseConfig.stuck_dist (default = DefenseConfig default)")
     ap.add_argument("--dc-max-per-min", type=int, default=None,
                     help="DefenseConfig.max_switch_per_min (default = DefenseConfig default)")
+    ap.add_argument("--stage-timing", action="store_true", help="per-stage ms -> <record>/stage_timings.jsonl")
     args = ap.parse_args()
 
     for _sig in ("SIGTERM", "SIGBREAK"):  # Windows: SIGTERM is rarely delivered, SIGBREAK is catchable
@@ -217,6 +219,7 @@ def main() -> int:
     print(f"[pad] capture_guard={'ON' if guard is not None else 'off'}", flush=True)
     hist: deque = deque(maxlen=max(1, args.stack))
     out = Path(args.record) if args.record else None
+    st = StageTimer(enabled=args.stage_timing, out=out)
     writer = None
     frames_dir = None
     log = None
@@ -310,6 +313,7 @@ def main() -> int:
         stop_file.unlink()
     try:
         while (time.perf_counter() - t0) < args.seconds:
+            st.begin()
             if stop_file is not None and stop_file.exists():
                 # Graceful stop: lets the summary/mp4 close properly (a hard kill loses both).
                 print("[pad] stop requested via .stop file", flush=True)
@@ -328,6 +332,7 @@ def main() -> int:
                 print("[pad] focused -> resuming", flush=True)
                 paused_fg = False
             frame = cap.grab()
+            st.tick("capture")
             if frame is None:
                 time.sleep(0.01)
                 continue
@@ -362,6 +367,7 @@ def main() -> int:
                 # Goal/offside replays + entrance screens sit on green backgrounds and pass the gate,
                 # so run the verified prompt check here too (quiet = no log spam). OCR ~0.1-0.2s/2.5s.
                 skipper.maybe_advance(frame, pad, quiet=True)
+            st.tick("preprocess")
             if not on_pitch and not args.allow_non_pitch:
                 stats["skipped"] += 1
                 core.reset()
@@ -383,6 +389,7 @@ def main() -> int:
             lat.append((time.perf_counter() - t1) * 1000)
             probs = torch.sigmoid(logits)[0].float().cpu().numpy()
             ax = axes[0].float().cpu().numpy()
+            st.tick("inference")
 
             lx_raw, ly_raw = float(ax[0]), float(ax[1])
             # Radar extract runs here (not further down) when the defense overlay needs it;
@@ -390,6 +397,7 @@ def main() -> int:
             rr = None
             if radar_extract is not None and (radar_fp is not None or dc is not None):
                 rr = radar_extract(frame)
+            st.tick("radar")
             # Functional core: thresholds -> min-hold -> stick EMA/deadzone -> DC overlay.
             # Same decision the old inline block made; pure so golden_replay can drive it.
             now_dc = time.perf_counter() - t0
@@ -408,6 +416,7 @@ def main() -> int:
                 pad.right_trigger(value=rt)
                 pad.left_joystick_float(x_value_float=lx, y_value_float=ly)
                 pad.update()
+            st.tick("pad")
 
             stats["buttons"] += len(pressed) + (1 if lt else 0) + (1 if rt else 0)
             stats["stick_on"] += 1 if (lx or ly) else 0
@@ -447,6 +456,7 @@ def main() -> int:
                                            "p": [round(float(v), 4) for v in probs],
                                            "lx_raw": round(lx_raw, 3), "ly_raw": round(ly_raw, 3)}) + "\n")
                 probs_fp.flush()
+            st.tick("log")
             if frames % 60 == 0:
                 print(f"[pad] {frames} frames  {frames / (time.perf_counter() - t0):.1f} fps  {pressed} "
                       f"lx={lx:+.2f} ly={ly:+.2f} rt={rt}", flush=True)

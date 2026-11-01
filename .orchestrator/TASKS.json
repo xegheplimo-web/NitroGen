@@ -108,10 +108,12 @@
    "id": "T-107",
    "title": "Episode Metrics & Round Evaluator (G1/G2 pipeline)",
    "priority": "P0",
-   "status": "todo",
+   "status": "done",
    "assignee": "devin",
    "spec": "Per GPT consult docs/gpt_consult_upgrade_loop_20261101.md: mỗi round -> seal episode.jsonl -> parse (match_availability, score_differential, possession_share khi khả thi, defensive_recovery, switch_success_proxy, switch_latency_p50, radar_coverage, stuck_action_ratio, hold-duration histogram) -> G1 data health -> G2 only-IN_MATCH. NO train, NO champion touch. New module only.",
-   "created_by": "hermes (autonomous per Sếp + GPT roadmap)"
+   "created_by": "hermes (autonomous per Sếp + GPT roadmap)",
+   "summary": "Merged 3279d3d: round_evaluator (G1/G2, match metrics + NOT_MEASURED, aggregate mode); 220 unittest OK (+45). KEY REAL FINDING: no round had radar.jsonl/meta.json (runner flag --radar-log missing) -> telemetry gap now closed by supervisor v4 rounds.",
+   "result": "aa8d77d -> merge 3279d3d on main"
   },
   {
    "id": "T-108",

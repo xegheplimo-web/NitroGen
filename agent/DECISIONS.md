@@ -758,3 +758,27 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - **Lưu ý test:** sample "outside zone" phải nằm trong DEFENSE phase (x<0.5);
   nếu x>0.5 thì reject bằng attack_phase trước khi chạm zone check.
 
+
+## D-38 — Design-philosophy audit: Fail-Closed end-to-end (01/11 17:20)
+
+- **Tìm thấy:** asymmetry giữa gate và evaluator.
+  - Gate `defense_context` (T1-r5 patch): `n >= 5` samples để tính `ball_x_range`;
+    nếu <5 → `no_ball_motion_data` → FAIL (Fail-Closed).
+  - Evaluator `window_median`: `n >= 1` (`Needs >=1 marked sample`).
+    **Với n=1, "median" CHÍNH LÀ single sample đó** — một flicker duy nhất
+    có thể fabricate a jump. Docstring claim "single mis-detected cursor
+    cannot move a median" chỉ đúng khi n >= 3.
+- **Decision:** `window_median` đổi sang **Fail-Closed** với `min_n=3`
+  (median cần >=3 điểm mới valid). n<3 → None → `l3_evaluate` trả
+  `evaluable=False` → excluded khỏi rate.
+- **Impact:** nhất quán quality floor giữa gate (n>=5) và evaluator (n>=3);
+  loại false-positive từ single flicker; giảm slightly evaluable count nhưng
+  tăng chất lượng data (ít nhiễu hơn).
+- **Test update:** `test_marker_less_samples_ignored` đổi expectation:
+  3 marked + 2 marker-less → median (0.4, 0.4) từ marked-only, n=3;
+  1 marked + 1 marker-less → None (Fail-Closed). Spirit gốc (marker-less
+  filter) giữ nguyên; expectation đổi theo design mới.
+- **Pyright fix:** thêm `assert med is not None` để narrow type sau
+  `assertIsNotNone`.
+- **Verification:** 118/118 unittest PASS sau cả 2 patches.
+

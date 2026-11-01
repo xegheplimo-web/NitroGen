@@ -104,11 +104,16 @@ def pick_marker(blobs, ball=None):
     return ms[0]
 
 
-def window_median(samples, t_cmd, win):
+def window_median(samples, t_cmd, win, min_n=3):
     """Median {x,y} of marker positions of samples whose t falls in t_cmd+win.
 
     Median-of-window is the flicker killer: a single mis-detected cursor (common,
-    see module docstring) cannot move a median. Needs >=1 marked sample.
+    see module docstring) cannot move a median. Needs >=min_n marked samples.
+    D-38: raised from >=1 to >=3. With n=1 the "median" IS that single sample,
+    so one mis-detected cursor could fabricate a jump -- inconsistent with the
+    gate's n>=5 quality floor. n<min_n returns None -> l3_evaluate reports
+    evaluable=False, excluded from the rate (Fail-Closed, consistent with the
+    gate).
     """
     lo, hi = t_cmd + win[0], t_cmd + win[1]
     xs, ys = [], []
@@ -117,7 +122,7 @@ def window_median(samples, t_cmd, win):
         if m is not None and lo <= s["t"] <= hi:
             xs.append(float(m["x"]))
             ys.append(float(m["y"]))
-    if not xs:
+    if len(xs) < min_n:
         return None
     xs.sort()
     ys.sort()
@@ -235,9 +240,16 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
                 out["reason"] = "ball_not_in_danger_zone"
                 zone_ok = False
         motion_ok = True
-        if min_ball_velocity > 0.0 and bx_range is not None:
-            # T1-r5: ball must be moving across window (p90-p10 range)
-            if bx_range < min_ball_velocity:
+        if min_ball_velocity > 0.0:
+            # T1-r5: ball must be moving across window (p90-p10 range).
+            # D-37: bx_range is None when the window has <5 valid samples --
+            # poor radar quality. No measurement = no press: the gate must
+            # FAIL here, not silently bypass the motion check (the bug let
+            # 3 of the first 6 T1-r5 presses fire blind at n=2-3 moments).
+            if bx_range is None:
+                out["reason"] = "no_ball_motion_data"
+                motion_ok = False
+            elif bx_range < min_ball_velocity:
                 out["reason"] = "ball_static"
                 motion_ok = False
         if zone_ok and motion_ok:

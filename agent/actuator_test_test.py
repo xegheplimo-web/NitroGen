@@ -77,9 +77,23 @@ class TestWindowMedian(unittest.TestCase):
         self.assertIsNone(med)
 
     def test_marker_less_samples_ignored(self):
-        samples = [sample(0.0, None), sample(0.05, 0.4, 0.4)]
+        """Marker-less samples are filtered out; median counts marked ones only.
+        D-38: Fail-Closed n>=min_n(3) -- median-of-1/2 is rejected as unreliable."""
+        # 3 marked + 2 marker-less -> median comes only from the marked ones
+        samples = [sample(0.0, None),
+                   sample(0.05, 0.4, 0.4),
+                   sample(0.10, None),
+                   sample(0.15, 0.4, 0.4),
+                   sample(0.20, 0.4, 0.4)]
         med = at.window_median(samples, 1.0, (-1.3, -0.3))
+        self.assertIsNotNone(med)
+        assert med is not None  # pyright narrow
         self.assertEqual((med["x"], med["y"]), (0.4, 0.4))
+        self.assertEqual(med["n"], 3)
+
+        # 1 marked + 1 marker-less -> below min_n -> None (Fail-Closed, D-38)
+        samples_small = [sample(0.0, None), sample(0.05, 0.4, 0.4)]
+        self.assertIsNone(at.window_median(samples_small, 1.0, (-1.3, -0.3)))
 
 
 class TestL3Evaluate(unittest.TestCase):

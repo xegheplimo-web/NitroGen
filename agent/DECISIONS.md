@@ -831,3 +831,10 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 > also found broken for Windows git (POSIX gitdir from WSL-era creation) — repaired in place
 > (relative gitdir, verified 2b22025 clean both forms). Kit smoke-test re-run after launcher
 > patches: ALL GREEN 84/84. No 3rd automated launch attempt per kit rule.
+
+> **[18:15] v1 crash closure (t1r5_live_defense_moving_ball):** stale actuator proc_cd04790b679b died
+> trial 12/45 (exit 4294967295) after 11 records (t001-t011: 8 press + 3 control; last write 17:06:18).
+> Overlap vs v2: CLEAN - v2 started 17:11:40, ~5.5 min after v1 last write; v2 45/45 records
+> uncontaminated (i=16 = gate-skipped press, D-37 fail-closed; 88 PNGs = 44 captured trials, schema
+> consistent). v1 dir marked TAINTED-FORENSIC via ABORT_NOTE.md. Watcher = single process tree
+> (bash 2480 -> 30832 -> python 5608 -> 37036); no actuator survivors; fczf PID 32776 alive.

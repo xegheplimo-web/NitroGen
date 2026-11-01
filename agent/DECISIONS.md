@@ -782,3 +782,18 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   `assertIsNotNone`.
 - **Verification:** 118/118 unittest PASS sau cả 2 patches.
 
+
+## D-39 — T1-r5 v2 launch: D-37/D-38 patches verified live (01/11 17:13)
+
+- **Launch:** `--condition defense --ball-zone-x-max 0.35 --min-ball-velocity 0.05
+  --holds 200 --reps 30` → `out/fc/t1r5_live_defense_moving_ball_v2` (PID 26860,
+  wait-match matched nhanh ~<60s). Data v1 (7 records, 3/6 presses blind) đã tainted,
+  được giữ làm forensic evidence nhưng không dùng cho stats.
+- **D-37 live verify:** 0 presses với n<5 pass gate (v1: 3/6 bug → v2: 0/4).
+  Không còn blind press — "no measurement = no press" hoạt động đúng.
+- **D-38 live verify:** 6/6 l3 evaluable (window_median min_n=3). Không có
+  median-of-1 false positive trong interim.
+- **Interim (6/60):** 4 press (n=6..12, range 0.15..0.41 > 0.05) + 2 control.
+  i=3 control ghi nhận attack_phase context (controls unconditioned per spec T1-r2).
+- **Roadmap:** chờ run xong (~54 records còn, ETA ~17:32) → verdict → D-40.
+

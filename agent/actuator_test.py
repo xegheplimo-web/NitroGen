@@ -161,7 +161,8 @@ def _med(vals):
     return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2.0
 
 
-def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST):
+def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST,
+                    ball_zone_x_max=1.0):
     """--condition defense gate evaluated on the current radar window (T1-r2).
 
     samples: [{"t","ok","marker","ball","own": [{"x","y"}...]}]. A sample is
@@ -175,6 +176,13 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST):
     Medians across the window (not the last frame) so one pick_ball artifact
     or marker flicker cannot flip the verdict. The returned dict is stored
     verbatim as the record's defense_context.
+
+    T1-r4 (marker-tracking refinement, D-34): optional ball_zone_x_max —
+    ball must be within this distance (0..0.5) from the own goal line on the
+    x-axis to pass the gate. Reject reason = "ball_not_in_danger_zone". This
+    narrows the gate from generic DEFENSE to a genuine threat moment; T1-r3
+    showed press rate 20% vs control 18.2% because the generic gate fires on
+    low-urgency moments where a switch is unlikely to be picked up by L3.
     """
     lo, hi = t_now + win[0], t_now + win[1]
     valid = [s for s in (samples or ())
@@ -201,6 +209,14 @@ def defense_context(samples, t_now, win=DEF_CTX_WIN, min_dist=DEF_MIN_DIST):
         out["reason"] = "unknown_phase"
     elif dist <= min_dist:
         out["reason"] = "marker_on_ball"
+    elif ball_zone_x_max < 1.0 and ball is not None:
+        # T1-r4: ball must be deep in own half (danger zone) to justify press
+        if side == "left" and ball["x"] > ball_zone_x_max:
+            out["reason"] = "ball_not_in_danger_zone"
+        elif side == "right" and ball["x"] < (1.0 - ball_zone_x_max):
+            out["reason"] = "ball_not_in_danger_zone"
+        else:
+            out.update(ok=True, reason="ok")
     else:
         out.update(ok=True, reason="ok")
     return out
@@ -514,6 +530,11 @@ def main() -> int:
                          "on own half + dist(marker,ball)>%.2f (T1-r2)" % DEF_MIN_DIST)
     ap.add_argument("--condition-wait", type=float, default=CTX_WAIT_S,
                     help="max seconds per press trial to wait for the context")
+    ap.add_argument("--ball-zone-x-max", type=float, default=1.0,
+                    help="T1-r4 marker-tracking: ball must be within this distance "
+                         "(0..0.5) of the own goal line on the x-axis to pass the "
+                         "defense gate. Default 1.0 = no zone restriction. Set to "
+                         "e.g. 0.35 to require ball deep in own half (danger zone).")
     ap.add_argument("--alt-button", choices=sorted(BUTTON_BY_NAME), default=None,
                     help="also probe this shoulder button through the same L3 eval "
                          "(T1-r2: separate rate in the report)")
@@ -686,7 +707,8 @@ def main() -> int:
                     if trial["kind"] == "press":
                         ctx, deadline = None, time.perf_counter() + args.condition_wait
                         while True:
-                            ctx = defense_context(samples, time.perf_counter() - t0)
+                            ctx = defense_context(samples, time.perf_counter() - t0,
+                                                  ball_zone_x_max=args.ball_zone_x_max)
                             if ctx["ok"] or time.perf_counter() >= deadline:
                                 break
                             _pump(0.1)

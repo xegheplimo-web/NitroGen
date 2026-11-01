@@ -713,3 +713,25 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - **Roadmap:** T1-r4 cần strategy mới: press-gating theo phase cụ thể (narrow window),
   hoặc marker-tracking approach thay vì blast LB theo schedule.
 
+
+## D-35 — T1-r4 live verdict: FAIL_L3; hold=200 vẫn là tín hiệu thật (01/11 16:53)
+
+- **Setup:** `actuator_test.py --condition defense --ball-zone-x-max 0.35 --reps 20` (T1-r4
+  marker-tracking refinement). Danger zone gate: ball phải nằm sâu trong nửa sân nhà
+  (x ≤ 0.35 nếu own goal bên trái, x ≥ 0.65 nếu bên phải) để pass gate.
+- **Bug fix trong run:** lần chạy đầu dùng stale .pyc — ball.x=0.4256 pass gate dù > 0.35.
+  Kill process + regenerate .pyc + verify unit test (defense_context với simulated data)
+  → `ok=False, reason="ball_not_in_danger_zone"` đúng như thiết kế. Relaunch sạch.
+- **Kết quả (75 trials, 66 records):** press **4/34 = 11.8%** vs control **1/10 = 10.0%**,
+  delta **+1.8%** → **FAIL_L3** (giống T1-r3 +1.8% — consistent nhưng weak).
+- **Per-hold:** 200 = 2/9 = **22.2%** ⭐ (T1-r2 36.8%, T1-r3 20%) | 300 = 1/13 = 7.7% |
+  500 = 1/12 = 8.3%. Tap ngắn vẫn là signal pattern nhất qua 3 runs.
+- **Skips (9):** attack_phase ×5, ball_not_in_danger_zone ×2, marker_on_ball ×1,
+  no_valid_radar ×1 — gate hoạt động đúng, loại bỏ non-danger-zone moments.
+- **Contaminated:** 6 (kb hit trong window t_cmd±1s..3s).
+- **Bimodal danger zone verified:** 4 press records với ball.x ∈ [0.72, 0.86] +
+  goal_side="right" — đúng trong danger zone bên phải (x ≥ 0.65). Logic patch chuẩn.
+- **Roadmap:** T1-r5: (1) hold=200 only (tín hiệu nhất), (2) thêm moving-ball check
+  (ball.x velocity trong window — chỉ press khi ball đang di chuyển về own goal),
+  (3) tăng reps ≥ 30 cho statistical power.
+

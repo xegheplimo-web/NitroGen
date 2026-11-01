@@ -101,6 +101,24 @@
    "blocked_reason": "START-dependent transitions require Sếp approval (OWNER_APPROVAL_REQUIRED per GPT spec); dispatch after T-106 lands + Sếp decision on START lane",
    "spec": "FSM MENU->MATCH_SETUP->MATCHMAKING->LOADING->IN_MATCH->MATCH_END->RECOVERY; hysteresis+allowlist+fail-closed; single controller owner preflight",
    "card": "pending"
+  },
+  {
+   "id": "T-107",
+   "title": "Episode Metrics & Round Evaluator (G1/G2 pipeline)",
+   "priority": "P0",
+   "status": "todo",
+   "assignee": "devin",
+   "spec": "Per GPT consult docs/gpt_consult_upgrade_loop_20261101.md: mỗi round -> seal episode.jsonl -> parse (match_availability, score_differential, possession_share khi khả thi, defensive_recovery, switch_success_proxy, switch_latency_p50, radar_coverage, stuck_action_ratio, hold-duration histogram) -> G1 data health -> G2 only-IN_MATCH. NO train, NO champion touch. New module only.",
+   "created_by": "hermes (autonomous per Sếp + GPT roadmap)"
+  },
+  {
+   "id": "T-108",
+   "title": "No-Match Auto-Park supervisor state",
+   "priority": "P0",
+   "status": "todo",
+   "assignee": "devin",
+   "spec": "PARKED_NO_MATCH state: đảo tượng khi no-match rounds liên tiếp; state file + metrics (reason,last_in_match_at,last_valid_radar_at,consecutive_no_match_rounds,phase_history,phase_confidence,last_ui_cues,focus_status,pad_owner_count,last_action,recovery_attempts,episode_paths); snapshot UI + checksum lúc parking; notify Sếp 1 lần; resume khi FSM thấy IN_MATCH hợp lệ hoặc lệnh owner; không tự vượt màn cần START.",
+   "created_by": "hermes (autonomous per Sếp + GPT roadmap)"
   }
  ],
  "backlog": []

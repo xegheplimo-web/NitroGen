@@ -50,7 +50,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+from collections import Counter, deque
 from pathlib import Path
 
 import cv2
@@ -125,22 +127,197 @@ def classify_blob_rgb(r: float, g: float, b: float) -> str:
     return "other"               # greenish mid-tone = grass/line fragment, not a dot
 
 
+# --- ball-pick constants (D-31: static pitch-mark artifact fix, 2026-11-01) ---
+# The bug, confirmed on two independent datasets: grey pitch-mark dots (penalty
+# spots, box corners, centre-mark) satisfy the old "smallest bright 'own' blob"
+# rule and win because they measure SMALLER than the real ball (T1-r2: area 5-7
+# rgb ~143,160,130 picked in 50% of trials; s3dc1: (0.085,0.6651) x1067,
+# (0.1806,0.5424) x823, (0.4742,0.107) x388 -- 15% of frames in static stretches).
+BALL_MIN_AREA = 8        # size floor: pitch marks read area 5-7, the ball is player-ish
+BALL_TINY_RGB = 175      # ...but a *saturated-white* speck below the floor still counts:
+                         # the ball dot washes to area ~5 on 256px frames (rgb ~250);
+                         # grass marks are grey-green and never reach 175.
+BALL_MIN_RGB = 95        # base brightness floor (the legacy 'bright own' rule)
+BALL_BRIGHT_RGB = 165    # bright tier: ball is saturated white (~200-250 even washed);
+                         # pitch marks top out ~160 (p90 ~155 on s3dc1).
+BALL_POS_EPS = 0.005     # ~1px at the 200px work res -- 'same spot' incl. sub-pixel jitter
+BALL_STATIC_FRAMES = 3   # position frozen >=N consecutive processed frames -> not the ball
+BALL_FIXTURE_HITS = 4    # position in the dot set >=N of last window -> pitch fixture
+BALL_FIXTURE_WIN = 90    # window in processed frames (~7.5 s at 12 fps)
+BALL_FIXTURE_CELL = 0.01 # position quantization for fixture counting (~2px)
+BALL_JUMP_MAX = 0.35     # ball does not teleport mid-play (goal kick/cut -> free pick)
+BALL_FORGET_S = 2.0      # tracking memory in seconds (frame fallback: ~2s at 12 fps)
+
+
+def _ball_candidates(blobs: list) -> list:
+    """Pool of ball-candidate blobs for one frame (per-frame rules only).
+
+    Same band as the legacy pick_ball -- 'own' cls, >=4 own blobs and >=1
+    player-sized blob for a sane median, area <= 0.7*median(big) -- plus the
+    size floor: area >= BALL_MIN_AREA unless the blob is saturated white
+    (min(rgb) >= BALL_TINY_RGB, the ball dot when it washes small). The band's
+    lower edge dropped 6->MIN_AREA so the saturated-tiny exception can see the
+    ball at all; grey sub-8 blobs stay excluded by the compound rule.
+    """
+    light = [bl for bl in blobs if bl.get("cls") == "own"]
+    big = [bl["area"] for bl in light if bl["area"] >= BALL_MIN_AREA]
+    if len(light) < 4 or not big:
+        return []
+    med = float(np.median(big))
+    return [bl for bl in light
+            if MIN_AREA <= bl["area"] <= 0.7 * med
+            and min(bl["r"], bl["g"], bl["b"]) >= BALL_MIN_RGB
+            and (bl["area"] >= BALL_MIN_AREA
+                 or min(bl["r"], bl["g"], bl["b"]) >= BALL_TINY_RGB)]
+
+
+def _ball_choose(cands: list) -> dict | None:
+    """Static preference inside the pool: bright tier first (the ball is whiter
+    than grass marks), then the legacy smallest-(area, x, y) key."""
+    bright = [bl for bl in cands if min(bl["r"], bl["g"], bl["b"]) >= BALL_BRIGHT_RGB]
+    tier = bright or cands
+    return min(tier, key=lambda bl: (bl["area"], bl["x"], bl["y"])) if tier else None
+
+
 def pick_ball(blobs: list) -> dict | None:
-    """Ball = the smallest *bright* 'own'-coloured blob inside the player-size band.
+    """Ball candidate = smallest *bright* 'own'-coloured blob inside the player-size band.
 
     On the radar the ball is drawn ~half a player dot across and bright white. Border
     fragments dominate the tiny-blob pool and goalies come out small too, so this is a
     heuristic -- deterministic, but treat the result as 'ball candidate' and prefer reading
     positions out of own/opp directly. Needs >=4 light blobs for a sane median.
+
+    Stateless per-frame pick. D-31 hardening: size floor area>=8 (grey pitch
+    marks read 5-7) with a saturated-white exception for the washed ball, and a
+    bright tier (min-rgb>=165) preferred over grey candidates. Static pitch
+    marks that share the ball's size/brightness need frame history -- use
+    BallPicker for sequences (it rejects positions frozen >=3 frames and
+    re-occurring fixture cells).
     """
-    light = [bl for bl in blobs if bl.get("cls") == "own"]
-    big = [bl["area"] for bl in light if bl["area"] >= 8]
-    if len(light) < 4 or not big:
-        return None
-    med = float(np.median(big))
-    cands = [bl for bl in light
-             if 6 <= bl["area"] <= 0.7 * med and min(bl["r"], bl["g"], bl["b"]) >= 95]
-    return min(cands, key=lambda bl: (bl["area"], bl["x"], bl["y"])) if cands else None
+    return _ball_choose(_ball_candidates(blobs))
+
+
+class BallPicker:
+    """Temporal ball picker: pick_ball + history-based pitch-mark rejection.
+
+    Pitch marks are fixed grass features: their radar dots sit bit-identical
+    (modulo ~1px jitter) for seconds to minutes, while the ball keeps moving or
+    changes owner. Feed consecutive frames' blob lists; a candidate is rejected
+    when its position
+      * stayed within BALL_POS_EPS in ALL of the last BALL_STATIC_FRAMES-1
+        processed frames (>=3 consecutive sightings incl. current), or
+      * appeared >=BALL_FIXTURE_HITS times inside the last BALL_FIXTURE_WIN
+        processed frames (flickering marks that drop out and return).
+    Rejection is by position, so a stationary *ball* is dropped too during
+    dead-ball freezes -- accepted trade-off: 'no pick' beats 'wrong ball'.
+
+    Among survivors, pick prefers the blob nearest the previous pick when the
+    track is fresh (<=BALL_FORGET_S, or ~2s of frames when t is not given) and
+    within BALL_JUMP_MAX; otherwise the static _ball_choose preference applies.
+
+    pick_ball() stays stateless for backward compatibility -- BallPicker is the
+    fixed version for sequences (radar.jsonl replays, live record loops).
+    """
+
+    def __init__(self, static_frames: int = BALL_STATIC_FRAMES,
+                 pos_eps: float = BALL_POS_EPS,
+                 fixture_hits: int = BALL_FIXTURE_HITS,
+                 fixture_win: int = BALL_FIXTURE_WIN,
+                 fixture_cell: float = BALL_FIXTURE_CELL,
+                 jump_max: float = BALL_JUMP_MAX,
+                 forget_s: float = BALL_FORGET_S):
+        self.static_frames = static_frames
+        self.pos_eps = pos_eps
+        self.fixture_hits = fixture_hits
+        self.fixture_win = fixture_win
+        self.fixture_cell = fixture_cell
+        self.jump_max = jump_max
+        self.forget_s = forget_s
+        self.forget_frames = max(2, int(round(forget_s * 12)))  # ~12 fps feed
+        self.reset()
+
+    def reset(self) -> None:
+        self._hist = deque(maxlen=max(0, self.static_frames - 1))  # recent frames' (x,y)
+        self._obs = deque()            # (frame_idx, cell) observations for fixtures
+        self._counts = Counter()
+        self._fi = 0                   # processed-frame counter (window bookkeeping)
+        self._prev = None              # (x, y) of last pick
+        self._prev_t = None
+        self._prev_fi = None
+
+    def _cell(self, x: float, y: float) -> tuple:
+        c = self.fixture_cell
+        return (round(x / c), round(y / c))
+
+    def _is_static(self, x: float, y: float) -> bool:
+        """Position within pos_eps occupied in ALL recent frames + current."""
+        run = 1
+        for hset in self._hist:        # appendleft -> most recent first
+            if any(abs(hx - x) <= self.pos_eps and abs(hy - y) <= self.pos_eps
+                   for hx, hy in hset):
+                run += 1
+            else:
+                break
+        return run >= self.static_frames
+
+    def _is_fixture(self, x: float, y: float) -> bool:
+        """Position (cell +-eps neighbourhood) seen >=fixture_hits in window."""
+        cl = self._cell(x, y)
+        near = sum(self._counts.get((cl[0] + dx, cl[1] + dy), 0)
+                   for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+        return near >= self.fixture_hits
+
+    @staticmethod
+    def _fixture_members(blobs: list) -> list:
+        """Dots counted toward fixture stats: own-cls area>=4 bright-ish.
+
+        Relaxed vs the candidate band on purpose: marks flicker below the band
+        (area drops to 4-6) and would escape cumulative counting. Own-cls only
+        keeps standing opponents from polluting cells the ball may visit.
+        """
+        return [b for b in blobs if b.get("cls") == "own" and b["area"] >= 4
+                and min(b["r"], b["g"], b["b"]) >= BALL_MIN_RGB]
+
+    def _prev_fresh(self, t: float | None) -> bool:
+        if self._prev is None:
+            return False
+        if t is not None:
+            return (t - self._prev_t) <= self.forget_s
+        return (self._fi - self._prev_fi) <= self.forget_frames
+
+    def pick(self, blobs: list, t: float | None = None) -> dict | None:
+        """Next ball candidate given this frame's blobs (+ optional time s)."""
+        self._fi += 1
+        while self._obs and self._obs[0][0] < self._fi - self.fixture_win:
+            _f, cl = self._obs.popleft()
+            self._counts[cl] -= 1
+            if self._counts[cl] <= 0:
+                del self._counts[cl]
+        kept = [bl for bl in _ball_candidates(blobs)
+                if not self._is_static(bl["x"], bl["y"])
+                and not self._is_fixture(bl["x"], bl["y"])]
+        pick = None
+        if kept:
+            if self._prev_fresh(t):
+                px, py = self._prev
+                near = [bl for bl in kept
+                        if math.hypot(bl["x"] - px, bl["y"] - py) <= self.jump_max]
+                if near:
+                    pick = min(near,
+                               key=lambda bl: math.hypot(bl["x"] - px, bl["y"] - py))
+            if pick is None:
+                pick = _ball_choose(kept)
+        # register history AFTER scoring: counts only cover previous frames
+        self._hist.appendleft([(b["x"], b["y"]) for b in blobs])
+        for b in self._fixture_members(blobs):
+            cl = self._cell(b["x"], b["y"])
+            self._obs.append((self._fi, cl))
+            self._counts[cl] += 1
+        if pick is not None:
+            self._prev = (pick["x"], pick["y"])
+            self._prev_t = t
+            self._prev_fi = self._fi
+        return pick
 
 
 def _work_view(crop: np.ndarray) -> np.ndarray:
@@ -149,13 +326,17 @@ def _work_view(crop: np.ndarray) -> np.ndarray:
     return cv2.resize(crop, (WORK_W, WORK_H), interpolation=interp)
 
 
-def extract(frame_rgb: np.ndarray, box: tuple = RADAR_BOX) -> dict:
+def extract(frame_rgb: np.ndarray, box: tuple = RADAR_BOX,
+            picker: "BallPicker | None" = None) -> dict:
     """Segment coloured dots on the radar.
 
     Returns {"ok": bool, "n": int, "blobs": [{"x","y","area","r","g","b","cls"} ...],
              "own": [blob...], "opp": [blob...], "ball": blob|None, "box": [px ...]}.
     `ok=False` means the radar area did not look like a radar (menu/cutscene/kickoff cam) --
     caller should treat the state as absent rather than as an empty pitch.
+    `picker` (optional): a shared BallPicker for the "ball" field -- gives the
+    temporal pitch-mark rejection to live extract loops; omit for the stateless
+    pick_ball (legacy behaviour).
     """
     empty = {"ok": False, "n": 0, "blobs": [], "own": [], "opp": [], "ball": None}
     crop = crop_radar(frame_rgb, box)
@@ -251,7 +432,7 @@ def extract(frame_rgb: np.ndarray, box: tuple = RADAR_BOX) -> dict:
                        key=lambda bl: (-bl["area"], bl["x"], bl["y"]))[:11]
         return sorted(cands, key=lambda bl: (bl["x"], bl["y"]))
 
-    ball = pick_ball(blobs)
+    ball = picker.pick(blobs) if picker is not None else pick_ball(blobs)
     ok = 0 < len(blobs) <= N_MAX
     return {"ok": ok, "n": len(blobs), "blobs": blobs,
             "own": _side("own"), "opp": _side("opp"), "ball": ball, "box": list(box)}

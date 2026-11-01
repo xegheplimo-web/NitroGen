@@ -669,3 +669,27 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   + hold dài làm loãng xuống 19.3%. Cần retest với hold=200 ONLY + fix pick_ball (lane riêng).
 - **Roadmap:** (1) fix radar.py pick_ball (D-31 lane, ưu tiên cao), (2) retest T1-r3 với
   --holds 200 only + fixed pick_ball, (3) G1 recorder card đã viết (devin_fcp0_g1_recorder.md).
+
+## D-33 — pick_ball fix deployed (radar.py) + caller-compat notes (01/11 15:55)
+
+- **Thay đổi (additive, backward compat):** `agent/radar.py` thêm `BallPicker` (temporal
+  picker) + harden `pick_ball` stateless. `pick_ball(blobs)` giữ nguyên signature; `extract()`
+  thêm kwarg tuỳ chọn `picker=` (default None = legacy stateless). Không caller nào bị sửa.
+- **Heuristic:** (a) size floor area≥8 với exception trắng bão hoà (min-rgb≥175) cho bóng wash
+  nhỏ trên 256px; (b) bright tier min-rgb≥165 ưu tiên trước smallest-area; (c) `BallPicker` loại
+  ứng viên đứng im trong ≥3 frame xử lý liên tiếp (`BALL_POS_EPS=0.005`) hoặc tái xuất ≥4 lần
+  trong window 90 frame (fixture cells); (d) tracking: ưu tiên blob gần pick trước trong
+  `BALL_JUMP_MAX=0.35` khi track còn fresh (≤2s). Trade-off đã chấp nhận: bóng đứng yên thật
+  (dead-ball) cũng bị loại → "no pick" thay vì "wrong pick".
+- **Caller-compat:** `phase_button_stats.py` và `defense_shadow.py` giữ port stdlib riêng —
+  vẫn mang bug cũ, CẦN port lại khi lanes đó mở (ghi ở đây để không quên). Live loops muốn fix
+  phải truyền `picker=BallPicker()` vào `extract()` hoặc dùng `BallPicker.pick()` trực tiếp;
+  radar.jsonl cũ giữ nguyên cột `ball` đã lưu (không re-write).
+- **Validation (offline):** unittest 13/13 PASS (RED-proof vs HEAD: 4 fail + 7 error).
+  s3dc1 radar.jsonl 5752 ok frames: static stretches identical 33.5%→0.0%, near-static
+  51.5%→0.57% (gate <2%); picks tại 3 artifact coords 2349→8. T1-r2 re-extract (box=full PNG):
+  live-stored marks 48/80, legacy re-pick 35, BallPicker 1 (warm-up i=2), no-pick 46.
+  Caveat: pick coverage s3dc1 86.8%→22.0% (phần lớn drop là artifact + dead-ball frames).
+- **Metric fix kèm:** `replay_pickball.py:static_stretch_frames` có off-by-one (seed run=[k]
+  đếm cả frame trước run + chấp nhận run 2-frame) — đã sửa; baseline legacy đo lại đúng là
+  33.5%/51.5% (con số "15%" trong D-31 là metric subset khác).

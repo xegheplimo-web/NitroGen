@@ -130,11 +130,13 @@
    "id": "T-109",
    "title": "Clean demonstration dataset + label QA",
    "priority": "P0",
-   "status": "in_progress",
+   "status": "done",
    "assignee": "devin",
    "spec": "Hybrid Football AI roadmap docs/roadmap_hybrid_football_ai_20261101.md (map từ đề xuất gốc Sếp T-107). Sau khi L3 ổn định. Segment theo trận/session (không frame ngẫu nhiên); QA nhãn; full-field observation schema (episode_id,timestamp,frame,radar state,ball,active_conf,action,hold_dur,track_q,outcome,label_src,fail_reason). Human/demo data; bot self-play KHÔNG là ground truth.",
    "created_by": "hermes (Sếp proposal)",
-   "dispatch_note": "Dispatched Devin proc_af5c5390e495 worktree task/T-109 (card _prompts/T-109.md), base e1f5eea — per GPT training consult P0 top-1 (dataset QA + frozen manifest + feature cache; NO training)."
+   "dispatch_note": "Dispatched Devin proc_af5c5390e495 worktree task/T-109 (card _prompts/T-109.md), base e1f5eea — per GPT training consult P0 top-1 (dataset QA + frozen manifest + feature cache; NO training).",
+   "summary": "Merged 401dbad: dataset_qa + feature_cache (human 2 session cache train+val; bot 16 rounds isolated label_source=bot_observation; holdout no cache), manifest data/manifests/train_manifest_20261102.json sha c434da7b... feature_schema_hash aa4893b9d53d64bc encoder 9557da86; leakage PASS 0 findings; 255 tests OK (+35).",
+   "result": "1fc08bd -> merge 401dbad"
   },
   {
    "id": "T-110",
@@ -149,10 +151,11 @@
    "id": "T-113",
    "title": "Smart player selection + predictive interception",
    "priority": "P1",
-   "status": "todo",
+   "status": "in_progress",
    "assignee": "devin",
    "spec": "Skill P0: chọn cầu thủ có xác suất cắt bóng cao nhất (predictive interception model, ball-vel 2D + time-to-intercept); xác minh switch qua T-106 tracker evidence trước khi nhận là thành công.",
-   "created_by": "hermes (Sếp proposal)"
+   "created_by": "hermes (Sếp proposal)",
+   "dispatch_note": "Dispatched proc_779cf4f1ae79 worktree task/T-113 (card _prompts/T-113.md) — SetPieceController FSM + phase-detect radar-augmented + AttackingPlanner + ShootingController (hold calibration); deterministic rule layer per GPT conditional GO."
   },
   {
    "id": "T-114",

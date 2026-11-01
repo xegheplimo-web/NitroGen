@@ -838,3 +838,8 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 > uncontaminated (i=16 = gate-skipped press, D-37 fail-closed; 88 PNGs = 44 captured trials, schema
 > consistent). v1 dir marked TAINTED-FORENSIC via ABORT_NOTE.md. Watcher = single process tree
 > (bash 2480 -> 30832 -> python 5608 -> 37036); no actuator survivors; fczf PID 32776 alive.
+
+> **[11-01 18:33] T1-r5 formally CLOSED:** gateway confirmed v2 actuator proc_f3cf7205f07d exit 0
+> (report written 17:17:25; analyzed 18:10 — 45/45 records, PARTIAL L3_partial: LB 200ms defense
+> 4/24 = 16.7% vs control 0/15; L2 ViGEm 0 fail / 0 missing). No open FC background procs remain;
+> watcher idle; fczf alive. Next: T1-r6 design after T-101 unblocks.

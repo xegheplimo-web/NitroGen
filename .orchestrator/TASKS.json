@@ -84,11 +84,13 @@
    "id": "T-106",
    "title": "Slow-switch tracker (diagnostic; jump_thresh untouched)",
    "priority": "P0",
-   "status": "in_progress",
+   "status": "done",
    "assignee": "devin",
    "spec": "ring buffer +-3.5s quanh keydown; net/cumulative displacement, marker_id_change, first_change_latency_ms, post_stability_ms; records.jsonl +tracker fields; censoring rules per GPT spec docs/gpt_consult_arch_20261101.md; >=10 new unit tests (138->148+)",
    "created_by": "hermes (autonomous per Sếp 2026-11-01)",
-   "card": "E:/NitroGen-main-worktrees/_prompts/T-106.md"
+   "card": "E:/NitroGen-main-worktrees/_prompts/T-106.md",
+   "summary": "Merged a37f84b: slow-switch tracker (ring buffer ±3.5s, net/cumulative displacement, marker_id_change, first_change_latency, post_stability, censoring matrix); 152 unittest OK (138+14); JUMP_THRESH/gates untouched; Devin self-verified + Hermes re-verified.",
+   "result": "cb6573e (worktree) -> merge a37f84b on main"
   },
   {
    "id": "T-105",

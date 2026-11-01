@@ -9,7 +9,7 @@ This script runs ELEVATED (UAC prompt) and tests BOTH paths at the same time:
            blind; needs a post-merge against the frame recorder timestamps.
 
 Writes a result JSON when done. Launch elevated:
-  Start-Process -FilePath .venv\Scripts\python.exe -ArgumentList 'agent/kb_elevated_test.py' -Verb RunAs
+  Start-Process -FilePath .venv\Scripts\python.exe -ArgumentList 'agent/kb_elevated_probe.py' -Verb RunAs
 """
 from __future__ import annotations
 
@@ -87,11 +87,11 @@ def hook_cb(ncode, wparam, lparam):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=30.0)
-    ap.add_argument("--out", default="out/fc/kb_elevated_test.json")
+    ap.add_argument("--out", default="out/fc/kb_elevated_probe.json")
     args = ap.parse_args()
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    (out.parent / "kb_elevated_test.started").write_text(str(time.time()), encoding="utf-8")
+    (out.parent / "kb_elevated_probe.started").write_text(str(time.time()), encoding="utf-8")
 
     global _t0
     _t0 = time.perf_counter()

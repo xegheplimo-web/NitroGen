@@ -606,3 +606,21 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - **P1 (chưa làm):** observe pass sau trận đầu tiên để map luồng menu → Kick-off; nav vào trận mới thêm
   sau khi có evidence. PAS supervisor của kit orchestrator (`E:\hermes-orchestrator\...supervisor_loop.py`,
   2 proc) là infra lane khác — không đụng.
+
+## D-30 — Hygiene: requirements.txt + pytest pollution fix + fps giả thuyết ĐÓNG (01/11 ~15:05)
+
+- **requirements.txt tạo mới** (pinned theo venv uv): numpy==2.5.4, opencv-python==5.0.0.93,
+  pillow==13.0.0, pyarrow==26.0.0, psutil==7.2.2, pywin32==312, pyyaml==6.0.3, torch==2.6.0+cu124,
+  torchvision==0.21.0+cu124, vgamepad==0.1.0, winsdk==1.0.0b10, dxcam==0.3.0. Lưu ý: venv quản lý
+  bằng uv (không có pip) — cài qua `uv pip install -r requirements.txt`.
+- **kb_elevated_test.py → kb_elevated_probe.py** (pytest pollution fix): file cũ khớp pattern
+  `*_test.py` nhưng chứa 0 def test_ (script chẩn đoán elevated chạy manual) ⇒ pytest collected
+  0 items → "NO TESTS RAN" noise trong audit. `hook_selftest.py` không khớp pytest pattern ⇒ giữ
+  nguyên tên (không phải vấn đề discovery). 3 self-refs trong file được patch (docstring,
+  --out default, marker file).
+- **fps giả thuyết ĐÓNG (3 hypotheses collapse thành 1 artifact đo):** verdict lane 8 kb2v1
+  dt_median=0.083s ≈ 1/12 fps target; fps=6.53 là số tổng có 2641.7s menu-gap (43.4% thời gian).
+  Tính lại pitch-only: 39755 frames / 3299.7s pitch = 12.05 fps — ĐÚNG target 12. Pipeline không
+  chậm; fps thấp là do menu-flow giữa trận (v1 chưa nav menu — D-029 P1). Không cần profiler
+  per-stage, không cần CUDA Event, không cần tối ưu DXGI/record I/O. Huy động lại ưu tiên cho
+  menu navigation + T1-r2.

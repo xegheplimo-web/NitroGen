@@ -35,7 +35,7 @@
   {
    "id": "T-102",
    "title": "FC-SKILL-LIBRARY-001 — RS control + 12 tactical behaviors + SkillExecutor timing",
-   "status": "queued",
+   "status": "blocked",
    "priority": "P1",
    "agent": "devin",
    "depends_on": [
@@ -43,12 +43,13 @@
    ],
    "gate": "P0 gates per FC-SKILL-LIBRARY-001 doc (user paste 16:39, proposed targets, not measured): gamepad fidelity >=95% valid-ops->game-response; switching >=90% correct-player + chasing-loop -50%; basic passing Event F1 >=0.80. Current fidelity: T1-r5 = 16.7% -> BLOCKED.",
    "created": "2026-11-01",
-   "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11."
+   "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11.",
+   "block_reason": "OWNER_HOLD (Sếp giữ HOLD; GPT verdict: không dispatch cho đến khi Sếp mở HOLD)"
   },
   {
    "id": "T-103",
    "title": "FC-VIDEO-LEARNING-001 — IDM pipeline: video -> pseudo-actions -> training data",
-   "status": "in_progress",
+   "status": "blocked",
    "priority": "P1",
    "agent": "devin",
    "depends_on": [
@@ -65,7 +66,8 @@
     "V4": "Pseudo-labels from external video: Precision >=0.95 for accepted labels",
     "V5": "Tactical playbook: situations + confidence + video source + retrievable",
     "V6": "Fine-tune + gameplay A/B: no regression; >=10 matches; pitch_pass >=0.60"
-   }
+   },
+   "block_reason": "RIGHTS_UNVERIFIED (decode giữ BLOCKED theo Sếp ruling/law); provenance 3/3 vẫn OK; resume_requires=OWNER_RIGHTS_RULING"
   },
   {
    "id": "T-104",

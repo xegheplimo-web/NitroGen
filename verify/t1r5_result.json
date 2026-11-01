@@ -1,0 +1,100 @@
+{
+  "status": "PASS",
+  "test_suite": {
+    "passed": 111,
+    "failed": 0,
+    "output_tail": "Ran 118 tests in 0.194s\n\nOK (skipped=7)"
+  },
+  "recomputed": {
+    "press_rate": 0.1667,
+    "control_rate": 0.0,
+    "delta": 0.1667,
+    "n_press_evaluable": 24,
+    "n_control_evaluable": 15,
+    "skips_by_reason": {
+      "condition_timeout:ball_static": 1
+    },
+    "press_fired": 29,
+    "press_responded": 4,
+    "control_responded": 0,
+    "per_hold": {
+      "200": {
+        "n": 29,
+        "evaluable": 24,
+        "responded": 4,
+        "rate": 0.1667
+      }
+    },
+    "d37_violations": 0,
+    "d38_violations": 0,
+    "contaminated": 0,
+    "verdict_recomputed": "PARTIAL",
+    "fisher_exact_press_vs_control_p": 0.1458
+  },
+  "discrepancies": [],
+  "png_spot_checks": [
+    {
+      "trial": 20,
+      "before": "cursor symbol visible top-right (stored median 91.1%, 19.8%)",
+      "after": "top-right marker gone; new change clusters at ~62%/53% and ~41%/58% (center-left); 6.7% of crop pixels changed",
+      "verdict": "DISPLACED - consistent with real cursor rebind (jump 0.6552)"
+    },
+    {
+      "trial": 19,
+      "before": "cursor near center (stored 47.7%, 53.2%)",
+      "after": "change clusters concentrated top-right (92-95%, 3-25%) plus mid-right band; 12.1% pixels changed",
+      "verdict": "DISPLACED - consistent (jump 0.5824)"
+    },
+    {
+      "trial": 11,
+      "before": "cursor in top-right column (stored 79.6%, 21.1%)",
+      "after": "vertical change band x~80-89%, y~25-53%; 5.9% pixels changed (marker moved down within same column)",
+      "verdict": "DISPLACED (vertical) - consistent (jump 0.2873)"
+    },
+    {
+      "trial": 35,
+      "before": "cursor + ball cluster visible left half (~26%, 46% brightest cluster)",
+      "after": "no bright cursor symbol found in after crop (brightest-pixel scan empty); heavy scene change 18.2%",
+      "verdict": "MARKER LOST in after crop - consistent with stored after2=None (window n<3); response rests on after1 median only; visually NOT confirmable"
+    },
+    {
+      "trial": 7,
+      "before": "cursor near center (stored 55.1%, 51.4%)",
+      "after": "moderate diffuse scene change (11.5%), right-side clusters, no clean cursor teleport",
+      "verdict": "displacement 0.1965 below 0.25 threshold - correctly NOT counted as response (no false positive; threshold working)"
+    }
+  ],
+  "bugs_found": [
+    {
+      "file": "agent/actuator_test.py",
+      "line": 218,
+      "description": "p90-p10 'percentile' computed by truncated rank index (int(0.1*(n-1)), int(0.9*(n-1))), not true quantiles; for n=10 the p10 index is 0 (the exact minimum). Conservative/fail-closed direction (cannot admit blind presses) but less than the docstring implies.",
+      "repro": "bx=[0,0,0,0,0,0,0,0,0,1] -> p10_idx=0, p90_idx=8 -> range 1.0 (true p90-p10 ~0.9); python -c \"s=sorted([0]*9+[1]); print(s[int(0.1*9)] and s[int(0.9*9)])\""
+    },
+    {
+      "file": "agent/actuator_test.py",
+      "line": 216,
+      "description": "Moving-ball metric uses ball.x only; a purely vertical ball movement (e.g. byline cross with flat x) is rejected as 'ball_static' despite visible motion. Design limitation, fail-closed direction.",
+      "repro": "feed defense_context a window whose ball samples share x but vary y heavily -> bx_range=0 -> reason='ball_static'"
+    },
+    {
+      "file": "agent/actuator_test.py",
+      "line": 330,
+      "description": "summarize() 'press_trials' counts only non-skipped LB presses (29 in r5) rather than the 30 scheduled attempts; gate-skipped trials silently drop out of that count. Matches task-card wording but the key name is misleading.",
+      "repro": "run with 1 gate-skipped press: report.json summary.press_trials = scheduled_presses - skipped"
+    },
+    {
+      "file": "agent/actuator_test.py",
+      "line": 355,
+      "description": "per-hold 'n' counts contaminated trials while 'evaluable' excludes them, so per-hold rate denominator != n whenever contamination > 0 (moot in r5: 0 contaminated). Documented behavior worth renaming.",
+      "repro": "any r4-style run with contaminated trials: per_hold n=12 vs evaluable=9"
+    },
+    {
+      "file": "agent/actuator_test.py",
+      "line": 791,
+      "description": "The 'after' PNG is captured at t_cmd + AFTER2_WIN[0] (+1.7s), so trials whose jump is carried by the after1 window (+0.7-1.3s) can legitimately not show the displaced cursor in the after crop (exactly what happened at trial 35). Weakens future PNG spot-checks.",
+      "repro": "trial 35 liked j1=0.2586 with after2=None; t035_press_200_after.png contains no bright cursor symbol"
+    }
+  ],
+  "notes": "Independent re-derivation confirms every orchestrator number for T1-r5 (press 29 fired / 24 evaluable / 4 responded = 16.7%; control 15/15 evaluable / 0 responded; delta +16.7pp; 1 skip condition_timeout:ball_static; D-37 zero violations; D-38 zero violations; report.json.records byte-identical to records.jsonl). Claim 'jump2 max window in 3/4 responded' verified (i=11,19,20 after2; i=35 after1-only). T1-r3 recompute from its records.jsonl gives press 2/10=20% vs control 2/11=18.2% (+1.8pp, FAIL_L3), matching report_rebuilt.json and DECISIONS D-34; official r3 report.json confirmed corrupted (NO_MATCH overwrite). Cross-run: r5's delta improvement is driven by the control rate dropping to 0 (r3 18.2% -> r4 10% -> r5 0%), NOT by a higher press rate (r5 16.7% < r3 20.0% and < r4 hold-200 22.2%); Fisher exact 4/24 vs 0/15 = p 0.146 - NOT significant. T1-r5 is the cleanest run (0 contaminated, kb_log empty, 0 gate violations) and directionally the best, but the data does not yet prove signal above background; PARTIAL (not PASS) is the correct conservative verdict. 5/29 fired presses non-evaluable (fail-closed exclusions) - measurement gap, not a gate bug. Historical D-37/r3-r4 'violations' flagged by retroactive checks are expected for the pre-D-37 binary and cured in r5. Files written: verify/t1r5_audit.md, verify/t1r5_audit.py (data audit; `--png` flag re-runs the pixel-diff spot-check), verify/t1r5_result.json. No git operations performed."
+}

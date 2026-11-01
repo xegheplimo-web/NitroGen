@@ -47,6 +47,27 @@
       "gate": "P0 gamepad fidelity >= 95% (actuator_test press->response; T1-r5 = 16.7% — BLOCKED)",
       "created": "2026-11-01",
       "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11."
+    },
+    {
+      "id": "T-103",
+      "title": "FC-VIDEO-LEARNING-001 — IDM pipeline: video -> pseudo-actions -> training data",
+      "status": "queued",
+      "priority": "P1",
+      "agent": "devin",
+      "depends_on": [
+        "T-101"
+      ],
+      "source_doc": "composer-pastes ec8e37 (2026-11-01 17:39, 8005 chars, read full)",
+      "created": "2026-11-01",
+      "summary": "Video learning engine per user directive. Video lacks button labels -> train IDM on repo human-demo gamepad JSONL (after sync audit); run IDM on external video -> pseudo_actions + confidence, UNKNOWN for low-conf; fine-tune with weighted expert + filtered pseudo; no future leakage (IDM sees before/after, policy sees only past). 3 video types: A=pro matches (Opponent Intelligence G1-G4), B=overlay-labeled (behavioral cloning), C=self-recorded with gamepad JSONL (trains IDM). Do NOT reuse VPT Minecraft model; FC-specific IDM. Only owned/licensed video. Doc rule: run PARALLEL with switching fixes but ONLY analysis/playbook/candidate-dataset first; no auto-train from arbitrary downloads; no champion replacement without approval.",
+      "gates": {
+        "V1": "Import MP4 + provenance + FPS/timestamp normalization: 100% clips provenance + valid sync",
+        "V2": "Detect radar, ball, players, phase, events: Event F1 >=0.80 on hand-labeled set",
+        "V3": "Train IDM from expert video + action: Event F1 >=0.80; switching checked separately",
+        "V4": "Pseudo-labels from external video: Precision >=0.95 for accepted labels",
+        "V5": "Tactical playbook: situations + confidence + video source + retrievable",
+        "V6": "Fine-tune + gameplay A/B: no regression; >=10 matches; pitch_pass >=0.60"
+      }
     }
   ],
   "backlog": []

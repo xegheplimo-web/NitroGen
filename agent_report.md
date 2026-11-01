@@ -1,161 +1,205 @@
-# Agent Report — T-107: Episode Metrics & Round Evaluator (infra; NO train, NO champion touch)
+# Agent Report — T-109: Demonstration dataset QA + frozen manifest + feature cache (data layer; NO training)
 
-## Status: DONE — implemented + unit-verified (220 tests green; reads existing round dirs read-only)
+## Status: DONE — implemented + unit-verified (255 tests green: 220 baseline + 35 new) + run on real evidence
 
-The supervisor loop needs promote/continue/park decisions per finished round without
-hand-parsing logs (GPT consult `docs/gpt_consult_upgrade_loop_20261101.md` §1-2).
-`agent/round_evaluator.py` turns a round dir (`episode.jsonl` + `probs.jsonl` +
-`radar.jsonl`/`records.jsonl`/`meta.json`/`summary.json`/sibling stdout log — all
-optional except episode) into a metrics report with two verdicts: **G1** (data health)
-and **G2** (in-match performance). **No existing file was touched**: the module is
-additive, pure-stdlib, and never writes into the evidence dir (test-verified).
+This card builds the frozen data layer T-110 (Temporal GRU-BC) will consume —
+the GPT training consult (`docs/gpt_consult_training_20261101.md`, P0 top-1):
+trustworthy HUMAN demonstration data, session-level split, deterministic
+manifest, and a reusable radar+encoder feature cache. **No training happened.**
+No existing file was touched: both modules are additive, read-only on every
+source dir, and write only their own outputs (`data/manifests/`,
+`data/feature_cache/` when `--out` is given).
 
 ## Files
 
-- `agent/round_evaluator.py` (new, ~800 lines incl. docstrings) — evaluator + CLI.
-- `agent/round_evaluator_test.py` (new, 45 tests) — all spec-mandated cases on
-  synthetic round dirs fabricated in tempdirs (deterministic, no game/pad/radar).
+- `agent/dataset_qa.py` (new) — discovery + G1-style QA + session split +
+  leakage report + frozen manifest writer + CLI.
+- `agent/feature_cache.py` (new) — per-session `.npz` cache builder
+  (radar features + optional TorchScript encoder embeddings + labels) + CLI.
+- `agent/dataset_qa_test.py` (new, 19 tests), `agent/feature_cache_test.py`
+  (new, 16 tests) — all synthetic, no game/cv2/torch.
 - `agent_report.md` (this file).
 
-No other files. `git status` shows only the two new `??` files plus this report.
+`git status` shows only the four `??` agent files plus this report. Generated
+artifacts live in the data checkout: `E:\NitroGen-main\data\manifests\` and
+`E:\NitroGen-main\data\feature_cache\` (untracked `data/`; nothing committed —
+Hermes owns git).
 
 ## Commands
 
-    python -m agent.round_evaluator out/fc/bot_round_X [--json out.json]
-    python -m agent.round_evaluator --aggregate dir1 dir2 ... [--json out.json]
+    python -m agent.dataset_qa [--root R] [--json out.json] [--no-manifest]
+    python -m agent.feature_cache [--root R] [--manifest M] [--out DIR]
+                                  [--bot-rounds dir...] [--sessions dir...]
+                                  [--encoder auto|none|path.pt] [--force]
 
-    .venv/Scripts/python.exe -m unittest agent.round_evaluator_test -v   # 45 tests
-    .venv/Scripts/python.exe -m unittest discover -s agent -p "*test*.py" # 220 total
+    .venv/Scripts/python.exe -m unittest agent.dataset_qa_test agent.feature_cache_test -v
+    .venv/Scripts/python.exe -m unittest discover -s agent -p "*_test.py"   # 255 total
 
-## Verdict definitions (constants at module top; tunable by supervisor)
+## Sessions found (ledger → `E:\NitroGen-main\out\fc\ledger.jsonl`)
 
-**G1 — data health** (`PASS | FAIL | NOT_EVALUABLE`) — "can this evidence be trusted?"
+Discovery is **reuse-by-IMPORT of `auto_train.read_ledger` +
+`auto_train.human_train_sessions`** (decision taken in-card: importing the same
+resolution can never drift from the trainer's own definition). The D-018 VALID
+human set resolved to **3 sessions**:
 
-| verdict | condition |
-|---|---|
-| `NOT_EVALUABLE` | round dir or `episode.jsonl` missing, or zero usable rows |
-| `FAIL` | any unparseable line; any row failing the base contract (`i,t,buttons,held,lt,rt,lx,ly,gate,lat_ms`); any timestamp regression (`t[k+1] < t[k] − 1µs`, episode or aux); aux clock mismatch (median `|t_aux − t_ep|` > 0.5 s over i-matched rows); pad owners > 1; any tracker-bearing record missing ≥1 of the 10 `TRACKER_RECORD_KEYS` |
-| `PASS` | otherwise (radar/probs/records absence is reported, never failed — the runner flags are optional) |
+| session_id | episode_type | label_source | frames | duration | QA verdict |
+|---|---|---|---|---|---|
+| `session1` | human_demo | HUMAN | 10,597 | 897.69 s | **PASS** |
+| `session2` | human_demo | HUMAN | 2,573 | 221.92 s | **PASS** (holdout) |
+| `run_20261101_humandemo1_kb2` | human_demo | HUMAN | 17,371 | 1199.92 s | **PASS** (val) |
 
-**G2 — in-match performance** (`PASS | FAIL | SKIPPED`) — only when the round was
-actually IN_MATCH with acceptable data quality.
+`session3` (`human_correction`, 50,622f) is correctly **excluded**: its ledger
+state is INVALID, so `human_train_sessions` never returns it. Bot rounds are
+not human sessions — they are discovered separately for caching only.
 
-| verdict | condition |
-|---|---|
-| `SKIPPED` | `G1 ≠ PASS`; OR match availability `NOT_MEASURED` (no radar marker evidence — `gate=1` alone cannot confirm IN_MATCH, menu greens leak the pitch gate); OR `in_match_frames = 0`; OR in-match span < `MIN_IN_MATCH_S` (10 s); OR radar coverage < `RADAR_MIN_COVER` (0.50) |
-| `FAIL` | `match_availability < 0.20`, OR `stuck_action_ratio > 0.25`, OR (`switch_success_proxy` measured AND < 0.50) |
-| `PASS` | all evaluated checks within bounds. `NOT_MEASURED` metrics do not gate — availability is the only entry ticket |
+QA details per session: schema OK (dataset contract `{t,file}` + `keys`/`buttons`
+list), timestamps monotonic, no aux-clock mismatch, frame indices complete (no
+missing/duplicate `i`), pad owners ≤1, T-106 tracker contract satisfied (no
+tracker-bearing rows), all label rows have JPEGs. `radar_coverage` =
+NOT_MEASURED for all three — no `radar.jsonl` was logged (features extract from
+`frames/` instead), reported not failed.
 
-**Aggregate** (`--aggregate`): `usable_rounds` = rounds with `G1=PASS`; status `OK`
-only when ≥3 usable (`AGGREGATE_MIN_ROUNDS`, the spec's ≥3-valid-rounds rule), else
-`INSUFFICIENT_ROUNDS` (table + drivers still emitted, marked descriptive-only).
-`drivers_of_difference` = per-metric `{min,max,median,min_round,max_round,spread}`
-over usable rounds, zero-spread metrics excluded, sorted by spread desc.
+## Split (session-level only; frame-random is rejected by `check_split_spec`)
 
-## Metric formulas
+    train   = ['session1']                      1 ep, 10,597 f,  897.69 s
+    val     = ['run_20261101_humandemo1_kb2']   1 ep, 17,371 f, 1199.92 s
+    holdout = ['session2']                      1 ep,  2,573 f,  221.92 s
 
-| metric | formula / rule |
-|---|---|
-| `match_availability` | frames inside IN_MATCH / episode frames. IN_MATCH = FSM-parity segmentation of `live` frames (`radar.ok` ∧ ∃ `cls=="marker"` blob), hysteresis 2 consecutive to enter/exit. `NOT_MEASURED` when no radar rows align — **not** inferred from `gate` |
-| `radar coverage` | radar rows whose `i` matches an episode row / episode rows (`ok_frac` = share of matched rows with `ok=True`) |
-| `frame_gaps` | `dt_median_s`, `dt_max_s` (+`@t`), `gaps>1 s`, `missing_i` (episode only logs gated frames, so dt gaps = menu/capture stretches) |
-| `timestamps` | regression count; `same_clock` via median `|t_aux − t_ep|` for probs/radar |
-| `pad_lifecycle` | `owners` = count of `[pad] policy=` banners across the round's stdout logs (`<name>.stdout.log`, `<name>_stdout.log`, `*.log` inside dir); `meta.json` `pad` field as fallback (=1); `>1` → flagged |
-| `record_completeness` | any row (episode or `records/trials/tracker.jsonl`) carrying ≥1 `TRACKER_RECORD_KEYS` must carry all 10 — contract imported from `agent/actuator_test.py` (fallback literal) |
-| `switch_success_proxy` | tracker-confirmed presses (`switch_candidate=True` ∧ `evaluable=True`) / evaluable LB presses. Presses = contiguous `LEFT_SHOULDER` runs in `buttons∪held`, or `records.jsonl` rows `kind=press, button=LB`. Uses **only** the T-106 tracker keys — `jump_max`/`l3`/`response` are deliberately ignored; `switch_origin` breakdown kept (`lb`/`auto`/`ambiguous`/`unknown`) because auto-switch contamination is exactly why this stays a *proxy* |
-| `switch_latency_p50_ms` | median `tracker.first_change_latency_ms` over confirmed presses |
-| `stuck_action_ratio` | frames inside runs of identical commanded state (`buttons∪held`, `lx,ly,lt,rt`) sustained ≥ `STUCK_MIN_S` (4 s), all-empty commands excluded / total frames |
-| `hold_histogram` | per button: contiguous down-runs (`b ∈ buttons∪held`), duration = `t_end − t_start + dt_after` (next row's dt; median dt at EOF). `holds`, `p50_s`, `p90_s`, `max_s`, fixed bins (`<0.1,0.1-0.3,0.3-0.5,0.5-1.0,1.0-2.0,2.0-5.0,>=5.0` s) |
-| `possession_share` | share of frames labelled `home`/`away`/`none` — computed **only** when rows carry an explicit possession field (`r.possession` or `r.state.possession`); `NOT_MEASURED` otherwise (never inferred from ball position, per spec) |
-| `defensive_recovery` | losses = `home→away|none` transitions; recovered = `home` regained within `DEF_RECOVERY_S` (5 s); `rate` = recovered/losses. Same signal requirement as above |
-| `score_differential` | `home − away` from the last explicit score evidence (row `score` field `{home,away}`/`"a-b"`, or `score.json`/`score_events.json` sidecar). `NOT_MEASURED` otherwise — HUD OCR (`eval_run.py`) writes temp files into the run dir, violating read-only, and is intentionally out of scope |
+Convention (documented here and in the manifest `split.rule`): **holdout** =
+`out/fc/bc/holdout.json` (the replay_buffer/auto_train lock — resolved, *not*
+null: `["session2"]`, locked 2026-10-22 as "newest VALID human session" at the
+time). **val** = the newest VALID non-holdout session by ledger `checked`
+(`kb2`, 2026-11-01). **train** = the rest. Holdout is never touched for train
+**or** early stopping — `feature_cache` doesn't even build a cache for it
+(manifest-driven runs select train+val only).
 
-## Real invocation (existing evidence)
+**Leakage: PASS, 0 findings** — no session in two splits, no two ledger ids
+sharing one dir, no identical frame bytes (per-frame sha256) across split
+boundaries. Frame-random split specs are rejected outright.
 
-    E:/NitroGen-main/.venv/Scripts/python.exe -m agent.round_evaluator \
-        E:/NitroGen-main/out/fc/bot_round_T106_standby --json /tmp/t106_standby_eval.json
+## Frozen manifest
 
-Actual output (verbatim numbers):
+`E:\NitroGen-main\data\manifests\train_manifest_20261102.json` (4,733 B)
 
-    inputs: episode=13464r(+0bad) probs=13464 radar=0 records=0 meta=no
-            summary=yes stdout=['bot_round_T106_standby_stdout.log']
-    G1=PASS  G2=SKIPPED
-      G2: match availability not measurable: no radar marker evidence;
-          gate=1 cannot confirm IN_MATCH (menu greens pass the pitch gate)
-    frames=13464 span=1799.44s fps=7.48 gate_pitch=100.0%
-    frame_gaps: dt_med=0.084s max=79.851s@472.039 missing_i=0 gaps>1.0s=51
-    pad: owners=1 flagged=False
-    switch: lb_presses=0 -> proxy NOT_MEASURED (no LB presses recorded)
-    stuck: ratio=0.002 frames=27 events=7
-    hold SOUTH: holds=529 p50=0.657s p90=2.908s max=78.586s
-    hold EAST:  holds=491 p50=0.497s p90=2.579s max=81.419s
-    hold NORTH: holds=44  p50=0.251s p90=0.9184s
-    hold RIGHT_TRIGGER: holds=35 p50=0.083s (tap-class presses)
-    possession_share / defensive_recovery / score_differential = NOT_MEASURED
+- **file sha256:** `c434da7b3ca95237598b24574dda0a913f4c59dc8b923f03d649150768d8ba0d`
+- `feature_schema_hash` `aa4893b9d53d64bc`, `encoder_hash`
+  `9557da8697ff15db91aa2ab68dfb24547465d6c037c8b1914c3aa6a174a72410`
+  (= sha256 of `out/fc/bc/policy_s3.pt`, resolved via `champion.json`),
+  `normalizer_version` `raw_v1`, `schema_version` 1.
+- Per session: `id`, `dir`, `split`, `label_source`, `frames`/`episodes`/
+  `duration_s`, `usable_for`, `checked`, `qa.verdict`+reasons, sha256 of every
+  record source file, and `frames_files.merkle_sha256` (root over every frame's
+  sha256 — the per-frame hashes feed leakage detection; the merkle root keeps
+  the manifest a readable fingerprint).
+- Deterministic: same inputs → identical bytes; `created_at` is the only
+  clock-derived field and is injectable (test-verified).
 
-Aggregate over all five existing rounds (`bot_round_auto_run_{1,2,3}`,
-`bot_round_T106_{standby,wait1}`): **status=OK, usable=5, skipped=0, G2={SKIPPED:5}**
-— every round passed G1 and none logged radar, so the only driver of difference is
-`stuck_action_ratio` spread 0.0025 (`bot_round_T106_wait1` 0.0 →
-`bot_round_auto_run_1` 0.0025; median 0.0016). This is exactly the telemetry
-bottleneck the GPT consult flagged: the runner never passed `--radar-log`
-(`meta.json` is also written only under that flag, play_bc_pad.py:236), so no
-existing round can evidence IN_MATCH. Fix is a runner-flag change, not evaluator work.
+## Feature cache (built on real evidence)
 
-## Spec → test mapping (45 tests)
+`feature_schema_hash=aa4893b9d53d64bc` = schema_v1 {26 radar features, picker
+`ballpicker`, stack 3, `squash-256x256-rgb/255`, torchscript-backbone dim 512}.
+Encoder = TorchScript `policy_s3.pt` (ResNet-18, stack-3) → `emb` (N,512),
+frozen — same stacked input the policy consumed. Radar features re-derive
+`agent/radar.py extract()` on the saved frames (the exact pixels the policy
+saw), velocities from consecutive processed rows.
 
-| spec case | test |
-|---|---|
-| schema fail → G1 FAIL | `TestG1DataHealth.test_schema_fail_g1_fail`, `test_unparseable_line_g1_fail` |
-| fully valid episode → G1 PASS | `test_valid_episode_g1_pass` (+ `test_radar_absent_still_g1_pass`) |
-| no IN_MATCH → G2 SKIPPED | `TestG2Verdicts.test_no_in_match_g2_skipped`, `test_no_radar_g2_skipped` |
-| IN_MATCH + good data → G2 PASS | `test_in_match_good_data_g2_pass` |
-| hold-duration histogram math | `TestHoldHistogram.test_hold_histogram_math`, `test_hold_single_row_run_uses_median_dt` |
-| switch proxy uses tracker fields, not jump_max | `TestSwitchProxy.test_proxy_uses_tracker_not_jump_max`, `test_proxy_math_tracker_confirmed_over_evaluable`, `test_records_file_source`, `test_no_lb_presses_not_measured`, `test_switch_latency_p50` |
-| NOT_MEASURED possession/defensive when team side unknown | `TestNotMeasuredPaths.test_possession_not_measured`, `test_defensive_not_measured` (+ positive paths `test_possession_measured_when_signal_present`, `test_defensive_recovery_window`) |
-| aggregate <3 rounds rule | `TestAggregate.test_aggregate_lt3_insufficient`, `test_aggregate_ge3_ok_with_drivers`, `test_aggregate_excludes_g1_fail` |
-| timestamp regression | `TestG1DataHealth.test_timestamp_regression_g1_fail` (+ `test_aux_clock_mismatch_g1_fail`) |
-| pad owner >1 | `test_pad_owner_gt1_g1_fail`, `test_pad_owner_two_logs_g1_fail` |
-| tracker contract completeness | `test_tracker_incomplete_g1_fail` |
-| G2 fail paths | `test_g2_fail_low_match_availability`, `test_g2_fail_stuck` |
-| IN_MATCH hysteresis + value | `test_hysteresis_single_marker_frame`, `test_match_availability_value` |
-| stuck math / idle / held-flow | `TestStuckRatio` (3 tests) |
-| misc | missing/empty episode → NOT_EVALUABLE (2), frame gaps + missing_i (2), radar coverage partial, score NOT_MEASURED + measured, CLI single/aggregate/missing-dir (3), read-only evidence dir |
+Each `.npz` carries `_meta` (JSON: `session_id`, `created_at`,
+`feature_schema_hash`, `encoder_hash`, `normalizer_version`, `source_sha256`,
+`label_source`, `frames`, `emb_dim`, `stack`) + arrays `radar_feat` (N,26),
+`emb` (N,512), `labels_buttons` (N,21), `labels_axes` (N,4 = lx,ly,lt,rt),
+`t`, `i`, `files`. Reuse requires **all** hashes to match — verified on real
+data both ways: rerun REUSED every cache; `--encoder none` changed the schema
+hash and the caches rebuilt instead of trusting stale bytes.
+
+| cache | frames | emb | size | sha256 (prefix) |
+|---|---|---|---|---|
+| `data/feature_cache/human/session1.npz` | 10,597 | 512 | 19.5 MB | `7ce366f05d1ef6e2…` |
+| `data/feature_cache/human/run_20261101_humandemo1_kb2.npz` | 17,371 | 512 | 30.9 MB | `3cc68472f3330299…` |
+
+Bot rounds — **16 caches under `data/feature_cache/bot/`** (`label_source =
+bot_observation`, separate path by construction; never BC labels, D-44):
+`bot_round_auto_run_{1..5}` (4,754/4,375/5,031/5,686/6,106 f),
+`bot_round_T106_{standby,wait1}` (13,464/2,889 f), `bot_round_v4_r{1..4}`
+(8,566/5,829/8,839/5,352 f), `bot_round_v5_r{1..5}` (8,059/8,656/8,746/3,871/
+6,121 f) — all with `emb` 512. sha256 prefixes in `agent_logs/feature_cache_report.json`.
+
+## T-110 consumption (exact flags)
+
+    # 1) freeze/verify the data layer (idempotent; REUSED on matching hashes)
+    python -m agent.dataset_qa --root E:/NitroGen-main
+    python -m agent.feature_cache --root E:/NitroGen-main \
+        --manifest E:/NitroGen-main/data/manifests/train_manifest_20261102.json \
+        --out E:/NitroGen-main/data/feature_cache
+
+    # 2) GRU-BC train loop — train/val ONLY; never read holdout, never read bot/
+    import json, numpy as np
+    m = json.load(open("data/manifests/train_manifest_20261102.json"))
+    for e in m["sessions"]:
+        if e["split"] not in ("train", "val"):
+            continue                                    # holdout sealed
+        z = np.load(f"data/feature_cache/human/{e['id']}.npz")
+        X    = np.concatenate([z["emb"], z["radar_feat"]], axis=1)  # (N, 538)
+        Y_bt = z["labels_buttons"]   # (N, 21)   Y_ax = z["labels_axes"]  # (N, 4)
+    # normalizer stats: compute on the TRAIN concat only (cache is raw_v1);
+    # encoder frozen -> GRU head only (hidden 128, 2 layers, windows 16-32,
+    # masked loss, truncated BPTT per GPT spec).
+
+Guardrails: `split.holdout_sessions` is never an input; `data/feature_cache/bot/`
+is never an input; a session id is a window boundary (windows never cross
+sessions — same clamp as `train_bc`); any encoder/preprocessing change mints a
+new `feature_schema_hash`/`encoder_hash` → rebuild caches before training.
 
 ## Test counts (exact commands run)
 
-    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest agent.round_evaluator_test -v
-      → Ran 45 tests — OK.
-    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest discover -s agent -p "*test*.py"
-      → Ran 220 tests — OK (skipped=7). 175 baseline + 45 new, 0 regressions.
-    E:/NitroGen-main/.venv/Scripts/python.exe -m py_compile agent/round_evaluator.py agent/round_evaluator_test.py → exit 0
+    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest agent.dataset_qa_test agent.feature_cache_test
+      → Ran 35 tests — OK
+    E:/NitroGen-main/.venv/Scripts/python.exe -m unittest discover -s agent -p "*_test.py"
+      → Ran 255 tests — OK (skipped=7). 220 baseline + 35 new, 0 regressions.
 
-Baseline before changes: 175 tests, 7 skips — unchanged elsewhere.
+Spec → test mapping: discovery happy path + correction-without-train exclusion
+(`TestDiscovery`), val/holdout exclusion from train + newest-is-holdout fallback
+(`TestSplitsAndLeakage`), frame-random prohibition + dup-frame/shared-dir
+leakage (`TestSplitsAndLeakage`) + T-107 G1 reuse on episode dirs
+(`test_episode_jsonl_runs_t107_g1`),
+label tagging (`test_label_source_tagging`, `test_label_source_and_labels_alignment`),
+cache metadata completeness (`test_metadata_completeness`), encoder/schema/source
+invalidation (`TestInvalidation` ×4), bot-cache path isolation
+(`test_bot_round_cache_separate_path`), monotonic violation → FAIL
+(`test_monotonic_violation_fails`), pad owner >1 → FAIL
+(`test_pad_owner_multi_fails`), deterministic manifest sha
+(`test_manifest_deterministic` + `test_manifest_source_sha256_changes_with_content`),
+plus schema/tracker/frame-gap/missing-frame failures, embedding alignment with
+train_bc session-start clamp, and end-to-end audit (`test_audit_full_pipeline`).
 
 ## Assumptions / design choices (documented, open to review)
 
-- **`gate=1` is not IN_MATCH evidence.** The episode only logs pitch-gated frames
-  and green menu/replay screens pass the gate (play_bc_pad.py:362); the FSM's
-  `live` rule (radar_ok ∧ marker) is the only proven signal, so availability is
-  `NOT_MEASURED` rather than gate-derived when radar is absent.
-- **IN_MATCH hysteresis = FSM parity** (`stable_frames=2` both edges); a lone
-  marker blip never opens a segment — verified by test.
-- **Tracker keys are opt-in per record.** Round pipelines don't emit them yet;
-  the evaluator mines them wherever they appear (episode rows for future runners,
-  `records.jsonl`-style trial files today) and checks the 10-key contract on every
-  tracker-bearing row. Legacy `jump_max`/`l3`/`response` fields are never read.
-- **`held[]` unions with `buttons[]`** for both hold-duration and stuck commands —
-  a press flowing into its min-hold is one continuous command, verified by test.
-- **Pad ownership evidence is stdout banners** (`[pad] policy=` printed once per
-  `VX360Gamepad()` construction at runner start). Two sibling spellings and
-  in-dir `*.log` are all searched; `meta.json` `pad` is the fallback; none found
-  = reported `owners=0` without failing (evidence may simply not be captured).
-- **Scoreboard OCR deliberately excluded** — `eval_run.py`'s OCR path writes temp
-  PNGs into the run dir (read-only violation) and needs winsdk; the metric takes
-  explicit score fields/sidecars instead.
-- **Thresholds are module constants** (`MIN_MATCH_AVAIL`, `MAX_STUCK_RATIO`,
-  `MIN_SWITCH_PROXY`, `MIN_IN_MATCH_S`, `RADAR_MIN_COVER`, `STUCK_MIN_S`, …) and
-  echoed in the JSON report under `constants` so the supervisor sees the gates used.
-- **Non-blocking metrics**: frame gaps and clock offsets are reported, not gated —
-  only the hard integrity checks (schema, monotonicity, same-clock, pad owners,
-  tracker completeness) can fail G1.
+- **Reuse-by-import, both directions.** Discovery imports `auto_train`'s own
+  resolution; QA calls `round_evaluator`'s `evaluate_round()` verbatim for
+  `episode.jsonl` dirs and its helpers/thresholds (`_load_jsonl`,
+  `_monotonic_regressions`, `_clock_offset`, `_find_stdout_logs`,
+  `TRACKER_RECORD_KEYS`, `MONO_EPS_S`/`SAME_CLOCK_WARN_S`/`GAP_WARN_S`) for
+  `dataset.jsonl` dirs — the T-107 checks are called, never re-implemented.
+- **Human schema ≠ episode schema.** Recorder rows carry `keys[]`/`file`, not
+  `gate`/`lat_ms`; the dataset contract (`{t:num, file:str}` + a label list)
+  uses T-107's `missing:`/`type:` reporting convention.
+- **`episode.jsonl` present ⇒ T-107 G1 verbatim** — bot rounds QA'd by the
+  evaluator itself; human `dataset.jsonl` dirs get the same checks through the
+  same helpers. Missing/duplicate frame `i` = FAIL (holes in evidence);
+  dt gaps > `GAP_WARN_S` reported, not failed (runner pauses on focus loss).
+- **Holdout resolved, not null** — `bc/holdout.json` is replay_buffer's lock;
+  the manifest carries the resolution rule in `split.rule`.
+- **`label_source` never merged** — travels ledger row → QA → manifest entry →
+  cache `_meta`; `bot_observation` is forced onto every `--bot-rounds` target.
+- **One recording = one episode** — no in-session episode boundaries are
+  recorded, so `episodes=1` per session.
+- **Cache validity = conjunctive hashes** (`session_id` ∧ `feature_schema_hash`
+  ∧ `encoder_hash` ∧ `source_sha256` ∧ `normalizer_version`); the picker choice
+  (`ballpicker`) is pinned inside the schema hash so a radar-policy change
+  invalidates everything.
+- **Embedding input = train_bc parity** — stack=3 RGB/255, session-start clamp
+  repeats the row's own frame (`j = i`), never crosses session boundaries;
+  streaming ring buffer bounds memory to `batch + stack` frames.
+- **`--encoder none` / unresolvable champion** → caches build radar-only and
+  carry `encoder_hash=null`; embeddings absent, `emb_dim=null`.
+- **Read-only sources** — QA and caching never write into session/round dirs;
+  outputs land only in `data/manifests/`, `--out` dirs, or the named defaults.

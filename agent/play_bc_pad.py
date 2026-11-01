@@ -59,6 +59,11 @@ try:  # radar minimap -> low-dim blob state for logging/aux supervision (researc
 except Exception:  # pragma: no cover
     radar_extract = None
 
+try:  # rule layer: LB player-switch when the radar marker sits far from the ball (job kb5)
+    from defense_controller import DefenseConfig, DefenseController
+except Exception:  # pragma: no cover
+    DefenseConfig = DefenseController = None
+
 # Only these tokens are allowed to reach the pad: a stray START would open the pause menu mid-match.
 TOKEN_TO_BUTTON = {
     "SOUTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
@@ -136,6 +141,22 @@ def main() -> int:
     ap.add_argument("--radar-log", dest="radar_log", action="store_true", default=False,
                     help="extract minimap blobs into <record>/radar.jsonl each gated frame "
                          "(agent/radar.py; feeds a future aux head or rule layer)")
+    ap.add_argument("--defense-controller", dest="defense_controller", action="store_true",
+                    default=False,
+                    help="rule overlay (agent/defense_controller.py): tap LEFT_SHOULDER to "
+                         "switch player when the radar marker is far from the ball, plus an "
+                         "anti-stuck escape after --dc-stuck-silent seconds without input. "
+                         "Only adds presses; never suppresses policy output. OFF by default")
+    ap.add_argument("--dc-dist-switch", type=float, default=None,
+                    help="DefenseConfig.dist_switch (default = DefenseConfig default)")
+    ap.add_argument("--dc-cooldown", type=float, default=None,
+                    help="DefenseConfig.cooldown_s (default = DefenseConfig default)")
+    ap.add_argument("--dc-stuck-silent", type=float, default=None,
+                    help="DefenseConfig.stuck_silent_s (default = DefenseConfig default)")
+    ap.add_argument("--dc-stuck-dist", type=float, default=None,
+                    help="DefenseConfig.stuck_dist (default = DefenseConfig default)")
+    ap.add_argument("--dc-max-per-min", type=int, default=None,
+                    help="DefenseConfig.max_switch_per_min (default = DefenseConfig default)")
     args = ap.parse_args()
 
     for _sig in ("SIGTERM", "SIGBREAK"):  # Windows: SIGTERM is rarely delivered, SIGBREAK is catchable
@@ -234,6 +255,31 @@ def main() -> int:
     skipper = None
     if args.phase_skip and PhaseSkipper is not None and not args.dry_run:
         skipper = PhaseSkipper(log_dir=(out / "phases") if out else None)
+
+    # Defense overlay (job kb5): decides when to tap LEFT_SHOULDER from radar geometry.
+    # Constructed only when --defense-controller is passed; every tunable falls back to
+    # DefenseConfig's defaults. press_hist feeds the anti-stuck silence check.
+    dc = None
+    dc_fp = None
+    press_hist: deque | None = None
+    if args.defense_controller:
+        if DefenseController is None or radar_extract is None:
+            print("[pad] --defense-controller unavailable (import failed) -> off", flush=True)
+        else:
+            dcfg = DefenseConfig()
+            for _f, _a in (("dist_switch", "dc_dist_switch"), ("cooldown_s", "dc_cooldown"),
+                           ("stuck_silent_s", "dc_stuck_silent"), ("stuck_dist", "dc_stuck_dist"),
+                           ("max_switch_per_min", "dc_max_per_min")):
+                _v = getattr(args, _a)
+                if _v is not None:
+                    setattr(dcfg, _f, _v)
+            dc = DefenseController(dcfg)
+            press_hist = deque(maxlen=200)  # (t, frozenset(pressed)) per gated frame
+            if out:
+                dc_fp = (out / "dc_log.jsonl").open("w", encoding="utf-8")
+            print(f"[pad] defense-controller ON dist_switch={dcfg.dist_switch} "
+                  f"cooldown={dcfg.cooldown_s}s stuck_silent={dcfg.stuck_silent_s}s "
+                  f"stuck_dist={dcfg.stuck_dist} max/min={dcfg.max_switch_per_min}", flush=True)
 
     t0 = time.perf_counter()
     paused_fg = False
@@ -356,6 +402,24 @@ def main() -> int:
             if abs(ly) < args.stick_threshold:
                 ly = 0.0
 
+            # Radar extract runs here (not further down) when the defense overlay needs it;
+            # the radar.jsonl writer below reuses rr so the crop is only processed once.
+            rr = None
+            if radar_extract is not None and (radar_fp is not None or dc is not None):
+                rr = radar_extract(frame)
+            if dc is not None:
+                now_dc = time.perf_counter() - t0
+                press_hist.append((now_dc, frozenset(pressed)))
+                dec = dc.decide(rr["blobs"] if (rr and rr.get("ok")) else [], press_hist,
+                                now_dc, True,
+                                ball=(rr.get("ball") if (rr and rr.get("ok")) else None))
+                if dec["action"] == "switch" and "LEFT_SHOULDER" not in pressed:
+                    pressed.append("LEFT_SHOULDER")
+                    hold["LEFT_SHOULDER"] = args.btn_min_hold - 1
+                if dc_fp is not None:
+                    dc_fp.write(json.dumps({"i": frames + 1, "t": round(now_dc, 3), **dec}) + "\n")
+                    dc_fp.flush()
+
             if not args.dry_run:
                 pad.reset()
                 for name in pressed:
@@ -370,7 +434,6 @@ def main() -> int:
             stats["held"] += len(held)
             frames += 1
             if radar_fp is not None:
-                rr = radar_extract(frame)
                 radar_fp.write(json.dumps({"i": frames, "t": round(time.perf_counter() - t0, 3),
                                            "ok": rr["ok"], "n": rr["n"], "blobs": rr["blobs"]}) + "\n")
                 radar_fp.flush()
@@ -423,6 +486,8 @@ def main() -> int:
             probs_fp.close()
         if radar_fp is not None:
             radar_fp.close()
+        if dc_fp is not None:
+            dc_fp.close()
 
     dur = time.perf_counter() - t0
     summary = {"schema_version": 2,

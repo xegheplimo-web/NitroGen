@@ -983,3 +983,14 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   20:24 ghi credentials (shape: windsurf_api_key + endpoints, KHÔNG có
   token chuẩn → status vẫn "Not logged in" — windsurf remote-config layer
   "not authenticated"); lần login thứ 2 đang chờ browser auth của Sếp.
+
+**D-45 (01/11): Autonomous dispatch — T-106 (slow-switch tracker).**
+- Sếp chỉ thị: "tự chủ thông minh tự quyết, không hỏi những câu hỏi như vậy" → Hermes tự dispatch
+  theo roadmap GPT co-analysis (docs/gpt_consult_arch_20261101.md), KHÔNG hỏi lại từng step.
+- Evidence chain: v2 (13 rec) + v3 (11 rec) đều abort FAIL_L3 vì match supply (radar-lost) — 2
+  attempts của fresh-45 orchestration → theo escalation rule, không retry lần 3.
+- Sếp quan sát live (trong khi actuator chạy): LB press CÓ gây switch nhưng CHẬM → hypothesis
+  pad-slot refuted bằng field evidence; jump_max (threshold 0.25) mù với switch slow — metric issue,
+  không phải action issue. r5 responders (jump 0.26-0.65) chứng minh radar pipeline thấy switch NHANH.
+- T-106 dispatch trước T-105 (tracker nhanh, an toàn, chi phí dev nhỏ hơn; T-105 có START-gate
+  OWNER_APPROVAL_REQUIRED). T-104 giữ OPEN chờ tracker + đủ match supply.

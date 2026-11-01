@@ -1,84 +1,105 @@
 {
-  "meta": {
-    "project": "NitroGen-main",
-    "updated": "2026-11-01",
-    "milestone": "M0",
-    "worktrees_root": "E:/NitroGen-main-worktrees",
-    "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
-    "status_legend": [
-      "queued",
-      "dispatched",
-      "in_progress",
-      "verifying",
-      "done",
-      "blocked",
-      "failed"
-    ]
+ "meta": {
+  "project": "NitroGen-main",
+  "updated": "2026-11-01",
+  "milestone": "M0",
+  "worktrees_root": "E:/NitroGen-main-worktrees",
+  "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
+  "status_legend": [
+   "queued",
+   "dispatched",
+   "in_progress",
+   "verifying",
+   "done",
+   "blocked",
+   "failed"
+  ]
+ },
+ "tasks": [
+  {
+   "id": "T-101",
+   "title": "Independent verification of T1-r5 moving-ball gate verdict",
+   "status": "done",
+   "priority": "P0",
+   "worktree": "T-101",
+   "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
+   "prompt_file": "T-101.md",
+   "agent": "hermes-inhouse",
+   "depends_on": [],
+   "created": "2026-11-01",
+   "scope": "verify/t1r5_audit.md, verify/t1r5_audit.py, verify/t1r5_result.json",
+   "summary": "Executed via in-house fresh-context subagent (devin auth unavailable; D-42). PASS: 0 numeric discrepancy vs report.json; Fisher p=0.146 NOT significant — verdict PARTIAL stands; 6 code findings reported-not-fixed. Worktree commit 01ff687 merged to main ffbeb6c.",
+   "worktree_path": "E:/NitroGen-main-worktrees/T-101",
+   "result": "PASS (0 discrepancies; PARTIAL verdict correctly derived; p=0.146 caveat)"
   },
-  "tasks": [
-    {
-      "id": "T-101",
-      "title": "Independent verification of T1-r5 moving-ball gate verdict",
-      "status": "done",
-      "priority": "P0",
-      "worktree": "T-101",
-      "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
-      "prompt_file": "T-101.md",
-      "agent": "hermes-inhouse",
-      "depends_on": [],
-      "created": "2026-11-01",
-      "scope": "verify/t1r5_audit.md, verify/t1r5_audit.py, verify/t1r5_result.json",
-      "summary": "Executed via in-house fresh-context subagent (devin auth unavailable; D-42). PASS: 0 numeric discrepancy vs report.json; Fisher p=0.146 NOT significant — verdict PARTIAL stands; 6 code findings reported-not-fixed. Worktree commit 01ff687 merged to main ffbeb6c.",
-      "worktree_path": "E:/NitroGen-main-worktrees/T-101",
-      "result": "PASS (0 discrepancies; PARTIAL verdict correctly derived; p=0.146 caveat)"
-    },
-    {
-      "id": "T-102",
-      "title": "FC-SKILL-LIBRARY-001 — RS control + 12 tactical behaviors + SkillExecutor timing",
-      "status": "queued",
-      "priority": "P1",
-      "agent": "devin",
-      "depends_on": [
-        "T-101"
-      ],
-      "gate": "P0 gates per FC-SKILL-LIBRARY-001 doc (user paste 16:39, proposed targets, not measured): gamepad fidelity >=95% valid-ops->game-response; switching >=90% correct-player + chasing-loop -50%; basic passing Event F1 >=0.80. Current fidelity: T1-r5 = 16.7% -> BLOCKED.",
-      "created": "2026-11-01",
-      "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11."
-    },
-    {
-      "id": "T-103",
-      "title": "FC-VIDEO-LEARNING-001 — IDM pipeline: video -> pseudo-actions -> training data",
-      "status": "in_progress",
-      "priority": "P1",
-      "agent": "devin",
-      "depends_on": [
-        "T-101"
-      ],
-      "source_doc": "composer-pastes ec8e37 (2026-11-01 17:39, 8005 chars, read full)",
-      "created": "2026-11-01",
-      "progress_2026-11-01_late": "V1 recon DONE (D-41): FCO26_001/002/008 verified, no gamepad overlay -> IDM route. S2: kit analyze_local_video.py patched to GPT-6-Pro-approved 3-state rights model; provenance-only pass complete on all 3 MP4 (out/video/fifa_v1/provenance/); decode BLOCKED pending operator-verified rights. Per D-43 verdict: NO MP4 analysis/training until Sếp records licensed_to_analyze + license evidence; playbook notes (manual) are separate from ML datasets.",
-      "summary": "Video learning engine per user directive. Video lacks button labels -> train IDM on repo human-demo gamepad JSONL (after sync audit); run IDM on external video -> pseudo_actions + confidence, UNKNOWN for low-conf; fine-tune with weighted expert + filtered pseudo; no future leakage (IDM sees before/after, policy sees only past). 3 video types: A=pro matches (Opponent Intelligence G1-G4), B=overlay-labeled (behavioral cloning), C=self-recorded with gamepad JSONL (trains IDM). Do NOT reuse VPT Minecraft model; FC-specific IDM. Only owned/licensed video. Doc rule: run PARALLEL with switching fixes but ONLY analysis/playbook/candidate-dataset first; no auto-train from arbitrary downloads; no champion replacement without approval.",
-      "gates": {
-        "V1": "Import MP4 + provenance + FPS/timestamp normalization: 100% clips provenance + valid sync",
-        "V2": "Detect radar, ball, players, phase, events: Event F1 >=0.80 on hand-labeled set",
-        "V3": "Train IDM from expert video + action: Event F1 >=0.80; switching checked separately",
-        "V4": "Pseudo-labels from external video: Precision >=0.95 for accepted labels",
-        "V5": "Tactical playbook: situations + confidence + video source + retrievable",
-        "V6": "Fine-tune + gameplay A/B: no regression; >=10 matches; pitch_pass >=0.60"
-      }
-    },
-    {
-      "id": "T-104",
-      "title": "T1-r6 — L3 diagnosis: 2×2 factorial (gate-recheck × hold) + full temporal instrumentation",
-      "status": "blocked",
-      "priority": "P0",
-      "agent": "devin",
-      "depends_on": [],
-      "created": "2026-11-01",
-      "prompt_file": "_prompts/ (see T1-r6 design in D-43 + verify/t1r5_audit.md findings)",
-      "summary": "Per GPT-6-Pro consult (D-43): rank (b) hold/window-timing > (a) stale-gate > (c) jump-threshold. Implement in agent/actuator_test.py: 2x2 factorial arm assignment {gate: current vs recheck-at-t_keydown} x {hold: 200ms vs 400ms}, 10 press trials/arm + 5 control; observe 1.0s after keydown for ALL arms; add y-motion to ball-moving proxy (treat bx-flat but by-moving as moving, matching audit finding #2); extend post-press pump before PNG capture (audit finding #6: 17% non-evaluable); log timings t_decide/t_gate/t_keydown/t_keyup/t_frame_capture/t_response_first and fields bx/by/vx/vy/speed/zone/conf, gate_at_decide/gate_at_keydown/gate_changed/hold_ms, jump_max/jump_time_ms/switch_detected/switch_latency_ms/actor_before/actor_after/track_conf. Keep D-37 fail-closed gate + window_median min_n=3. NO threshold lowering (per GPT: weakest hypothesis). Update unittest for new fields. Live run requires FC Online foreground; 25 min budget.",
-      "blocked_reason": "devin-auth: lane coding requires Devin CLI authenticated; user must run `devin.exe auth login`."
-    }
-  ],
-  "backlog": []
+  {
+   "id": "T-102",
+   "title": "FC-SKILL-LIBRARY-001 — RS control + 12 tactical behaviors + SkillExecutor timing",
+   "status": "queued",
+   "priority": "P1",
+   "agent": "devin",
+   "depends_on": [
+    "T-101"
+   ],
+   "gate": "P0 gates per FC-SKILL-LIBRARY-001 doc (user paste 16:39, proposed targets, not measured): gamepad fidelity >=95% valid-ops->game-response; switching >=90% correct-player + chasing-loop -50%; basic passing Event F1 >=0.80. Current fidelity: T1-r5 = 16.7% -> BLOCKED.",
+   "created": "2026-11-01",
+   "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11."
+  },
+  {
+   "id": "T-103",
+   "title": "FC-VIDEO-LEARNING-001 — IDM pipeline: video -> pseudo-actions -> training data",
+   "status": "in_progress",
+   "priority": "P1",
+   "agent": "devin",
+   "depends_on": [
+    "T-101"
+   ],
+   "source_doc": "composer-pastes ec8e37 (2026-11-01 17:39, 8005 chars, read full)",
+   "created": "2026-11-01",
+   "progress_2026-11-01_late": "V1 recon DONE (D-41): FCO26_001/002/008 verified, no gamepad overlay -> IDM route. S2: kit analyze_local_video.py patched to GPT-6-Pro-approved 3-state rights model; provenance-only pass complete on all 3 MP4 (out/video/fifa_v1/provenance/); decode BLOCKED pending operator-verified rights. Per D-43 verdict: NO MP4 analysis/training until Sếp records licensed_to_analyze + license evidence; playbook notes (manual) are separate from ML datasets.",
+   "summary": "Video learning engine per user directive. Video lacks button labels -> train IDM on repo human-demo gamepad JSONL (after sync audit); run IDM on external video -> pseudo_actions + confidence, UNKNOWN for low-conf; fine-tune with weighted expert + filtered pseudo; no future leakage (IDM sees before/after, policy sees only past). 3 video types: A=pro matches (Opponent Intelligence G1-G4), B=overlay-labeled (behavioral cloning), C=self-recorded with gamepad JSONL (trains IDM). Do NOT reuse VPT Minecraft model; FC-specific IDM. Only owned/licensed video. Doc rule: run PARALLEL with switching fixes but ONLY analysis/playbook/candidate-dataset first; no auto-train from arbitrary downloads; no champion replacement without approval.",
+   "gates": {
+    "V1": "Import MP4 + provenance + FPS/timestamp normalization: 100% clips provenance + valid sync",
+    "V2": "Detect radar, ball, players, phase, events: Event F1 >=0.80 on hand-labeled set",
+    "V3": "Train IDM from expert video + action: Event F1 >=0.80; switching checked separately",
+    "V4": "Pseudo-labels from external video: Precision >=0.95 for accepted labels",
+    "V5": "Tactical playbook: situations + confidence + video source + retrievable",
+    "V6": "Fine-tune + gameplay A/B: no regression; >=10 matches; pitch_pass >=0.60"
+   }
+  },
+  {
+   "id": "T-104",
+   "title": "T1-r6 — L3 diagnosis: 2×2 factorial (gate-recheck × hold) + full temporal instrumentation",
+   "status": "in_progress",
+   "priority": "P0",
+   "agent": "devin",
+   "depends_on": [],
+   "created": "2026-11-01",
+   "prompt_file": "_prompts/ (see T1-r6 design in D-43 + verify/t1r5_audit.md findings)",
+   "summary": "Per GPT-6-Pro consult (D-43): rank (b) hold/window-timing > (a) stale-gate > (c) jump-threshold. Implement in agent/actuator_test.py: 2x2 factorial arm assignment {gate: current vs recheck-at-t_keydown} x {hold: 200ms vs 400ms}, 10 press trials/arm + 5 control; observe 1.0s after keydown for ALL arms; add y-motion to ball-moving proxy (treat bx-flat but by-moving as moving, matching audit finding #2); extend post-press pump before PNG capture (audit finding #6: 17% non-evaluable); log timings t_decide/t_gate/t_keydown/t_keyup/t_frame_capture/t_response_first and fields bx/by/vx/vy/speed/zone/conf, gate_at_decide/gate_at_keydown/gate_changed/hold_ms, jump_max/jump_time_ms/switch_detected/switch_latency_ms/actor_before/actor_after/track_conf. Keep D-37 fail-closed gate + window_median min_n=3. NO threshold lowering (per GPT: weakest hypothesis). Update unittest for new fields. Live run requires FC Online foreground; 25 min budget.",
+   "blocked_reason": "devin-auth: lane coding requires Devin CLI authenticated; user must run `devin.exe auth login`.",
+   "progress_note": " | 2026-11-01 21:5x: v2 (13 rec) + v3 (11 rec) both aborted FAIL_L3 on match supply (radar-lost); v2 renamed _ABORTED_PROTOCOL_INVALID (protocol bug 2-actuator concurrent, GPT-approved replacement run); Sếp live obs: LB switch HAPPENS but slow -> jump_max metric blind; fresh-45 pending tracker."
+  },
+  {
+   "id": "T-106",
+   "title": "Slow-switch tracker (diagnostic; jump_thresh untouched)",
+   "priority": "P0",
+   "status": "in_progress",
+   "assignee": "devin",
+   "spec": "ring buffer +-3.5s quanh keydown; net/cumulative displacement, marker_id_change, first_change_latency_ms, post_stability_ms; records.jsonl +tracker fields; censoring rules per GPT spec docs/gpt_consult_arch_20261101.md; >=10 new unit tests (138->148+)",
+   "created_by": "hermes (autonomous per Sếp 2026-11-01)",
+   "card": "E:/NitroGen-main-worktrees/_prompts/T-106.md"
+  },
+  {
+   "id": "T-105",
+   "title": "Matchmaker FSM safe (match supply власний)",
+   "priority": "P0",
+   "status": "blocked",
+   "assignee": "devin",
+   "blocked_reason": "START-dependent transitions require Sếp approval (OWNER_APPROVAL_REQUIRED per GPT spec); dispatch after T-106 lands + Sếp decision on START lane",
+   "spec": "FSM MENU->MATCH_SETUP->MATCHMAKING->LOADING->IN_MATCH->MATCH_END->RECOVERY; hysteresis+allowlist+fail-closed; single controller owner preflight",
+   "card": "pending"
+  }
+ ],
+ "backlog": []
 }

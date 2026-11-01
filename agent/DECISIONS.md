@@ -957,3 +957,29 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   (cần `--rights licensed_to_analyze` + `--license-evidence`).
 - **Next:** T-104 card T1-r6 (2×2 + instrumentation + y-motion + pump) cho
   Devin lane khi Sếp chạy `devin.exe auth login`.
+
+**D-44 (01/11): Sếp ruling — T-104 GO; T-103 decode giữ BLOCKED.**
+- **T-104 APPROVED TO EXECUTE** với điều kiện bắt buộc: (1) giữ thiết kế
+  2×2, 40 press + 5 control; (2) timestamp đầy đủ + vx/vy + trạng thái
+  active player + nguyên nhân non-evaluable; (3) quan sát hậu-keydown
+  đến 1giây kể cả không phát hiện switch; (4) báo cáo riêng response_rate
+  / evaluable_rate / switch_latency / false_switch_rate; (5) giữ champion
+  + gate D-37/D-38; không dùng holdout/eval để training. Điều kiện dừng:
+  sau 45 trials chưa phân biệt được nguyên nhân → `INCONCLUSIVE`, KHÔNG
+  tự mở rộng trials hoặc điều chỉnh threshold theo eval.
+- **T-103 video:** PROVENANCE COMPLETE 3/3 (metadata + SHA-256, ~500 phút
+  tổng, frames_sampled=0 cả 3 — DECODE_BLOCKED là trạng thái đúng).
+  Giữ BLOCKED: lệnh nền xử lý 2/3 không ảnh hưởng nguồn thứ 3 đã chạy
+  trước đó. Không tự cấp quyền chỉ vì file nằm trên ổ; mở decode cần
+  xác minh quyền hoặc cơ sở pháp lý kèm phạm vi được phép.
+- **Trạng thái:** T-101 PASS; T-103 provenance COMPLETE / decode-IDM
+  BLOCKED; T-104 GO (chờ Devin auth); skill-library ≥95% HOLD;
+  champion promotion BLOCKED.
+- **Ưu tiên duy nhất:** T-104 (dữ liệu phản hồi điều khiển trên Open Soccer
+  giá trị trực tiếp hơn xử lý thêm video khi quyền chưa xác minh).
+- Devin auth trên máy: CLI v3000.11.3 → upgrade staged **v3000.11.234**
+  (`_versions/3000.11.234/bin/devin.exe`; installer finalize bin-swap còn bị
+  file-lock — chờ unlock rồi swap); flow auth login option 1 (browser) lúc
+  20:24 ghi credentials (shape: windsurf_api_key + endpoints, KHÔNG có
+  token chuẩn → status vẫn "Not logged in" — windsurf remote-config layer
+  "not authenticated"); lần login thứ 2 đang chờ browser auth của Sếp.

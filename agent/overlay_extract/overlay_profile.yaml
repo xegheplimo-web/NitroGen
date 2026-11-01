@@ -1,0 +1,47 @@
+# overlay_profile.yaml — T-117 export_adapter skeleton (GIAI ĐOẠN 3)
+#
+# button_map translates extractor button names (physical Xbox-360 overlay
+# vocabulary: A B X Y LB RB LT RT DPAD_* L3 R3 BACK START GUIDE) into OUR
+# episode.jsonl action tokens (nitrogen/shared.py BUTTON_ACTION_TOKENS).
+#
+# Values:
+#   <ACTION_TOKEN> — e.g. SOUTH EAST WEST NORTH LEFT_SHOULDER RIGHT_SHOULDER
+#                    LEFT_TRIGGER RIGHT_TRIGGER DPAD_* LEFT_THUMB RIGHT_THUMB
+#                    BACK START GUIDE
+#   UNKNOWN        — not yet mapped. A row where this button is observed
+#                    PRESSED is diverted to <stem>_unmapped.jsonl (staging),
+#                    never silently coerced to released/0.
+#   IGNORE         — explicit calibrated decision to exclude the button from
+#                    the action space; presses are recorded in
+#                    ignored_pressed but do NOT divert the row.
+#
+# DEFAULT = ALL UNKNOWN: every observed press diverts to unmapped staging
+# until Sếp fills the map from a calibrated overlay capture. This is the
+# honest posture: no mapping is ever guessed.
+mapping_version: "overlay-map-v0-unmapped"
+
+button_map:
+  A: UNKNOWN            # candidate: SOUTH   (record_pad 0x1000 -> pass)
+  B: UNKNOWN            # candidate: EAST    (record_pad 0x2000 -> shoot)
+  X: UNKNOWN            # candidate: WEST    (record_pad 0x4000 -> lob/cross)
+  Y: UNKNOWN            # candidate: NORTH   (record_pad 0x8000 -> through)
+  LB: UNKNOWN           # candidate: LEFT_SHOULDER
+  RB: UNKNOWN           # candidate: RIGHT_SHOULDER
+  LT: UNKNOWN           # candidate: LEFT_TRIGGER  (analog -> lt field too)
+  RT: UNKNOWN           # candidate: RIGHT_TRIGGER (analog -> rt field too)
+  DPAD_UP: UNKNOWN      # candidate: DPAD_UP
+  DPAD_DOWN: UNKNOWN    # candidate: DPAD_DOWN
+  DPAD_LEFT: UNKNOWN    # candidate: DPAD_LEFT
+  DPAD_RIGHT: UNKNOWN   # candidate: DPAD_RIGHT
+  L3: UNKNOWN           # candidate: LEFT_THUMB
+  R3: UNKNOWN           # candidate: RIGHT_THUMB
+  BACK: UNKNOWN         # candidate: BACK
+  START: UNKNOWN        # candidate: START
+  GUIDE: UNKNOWN        # candidate: GUIDE or deliberate IGNORE
+
+export:
+  # Stick axes: extractor y is image-space (+y down); our pad contract has
+  # +ly = UP (record_pad XInput sThumbLY / KEYBOARD_STICK_VK W=+1).
+  invert_ly: true
+  # Trigger analog scale: extractor 0..1 -> our 0..255 bytes (record_pad).
+  trigger_full_scale: 255

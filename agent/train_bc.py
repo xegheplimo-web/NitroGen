@@ -134,6 +134,8 @@ def main() -> int:
     ap.add_argument("--val-mode", choices=["middle", "tail"], default="middle",
                     help="'tail' = last 10%% (keeps the newest play for test); 'middle' = a contiguous 10%% "
                          "block from the middle, which avoids the phase shift the tail often has")
+    ap.add_argument("--pos-weight-cap", type=float, default=None,
+                    help="cap for BCE pos_weight (default: 50.0)")
     args = ap.parse_args()
 
     # No pickle: every npz here is produced by our own scripts and holds plain numeric/str arrays
@@ -199,7 +201,8 @@ def main() -> int:
     # great loss while never pressing anything (the exact failure mode zero-shot showed on this game).
     pos = buttons[tr_idx].sum(axis=0).astype(np.float64)
     neg = len(tr_idx) - pos
-    pos_weight = np.clip(neg / np.maximum(pos, 1.0), 1.0, 50.0).astype(np.float32)
+    pos_weight = np.clip(neg / np.maximum(pos, 1.0), 1.0,
+                         args.pos_weight_cap if args.pos_weight_cap is not None else 50.0).astype(np.float32)
     print("[data] pos_weight:", {BUTTON_ACTION_TOKENS[i]: round(float(pos_weight[i]), 1)
                                  for i in np.where(pos > 0)[0]})
     bce = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pos_weight, device=device), reduction="none")

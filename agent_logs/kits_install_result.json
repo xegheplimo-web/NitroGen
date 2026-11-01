@@ -1,0 +1,109 @@
+{
+  "task": "T-KITS-INSTALL",
+  "checks": [
+    {
+      "id": 1,
+      "name": "Devin CLI present",
+      "cmd": "devin --version",
+      "expected": "devin 3000.11.x",
+      "actual": "devin 3000.11.3 (9c803229faa4) — exit 0",
+      "verdict": "PASS"
+    },
+    {
+      "id": 2,
+      "name": "Devin health",
+      "cmd": "devin doctor",
+      "expected": "2 check(s): 2 passed, 0 warning(s), 0 failure(s)",
+      "actual": "2 check(s): 2 passed, 0 warning(s), 0 failure(s) — exit 0",
+      "verdict": "PASS"
+    },
+    {
+      "id": 3,
+      "name": "Hook registered",
+      "cmd": "hermes hooks doctor",
+      "expected": "all checks green",
+      "actual": "1 configured shell hook: exists+executable, allowlisted (approved 2026-10-07T10:01:10.311090Z), unchanged since approval, ran clean (exit=0, 0.329s). 'All shell hooks look healthy.' — exit 0",
+      "verdict": "PASS"
+    },
+    {
+      "id": 4,
+      "name": "Hook behavior",
+      "cmd": "bash E:/hermes-orchestrator/scripts/agent-hooks/test-guard.sh",
+      "expected": "19 pass / 0 fail",
+      "actual": "== 19 pass, 0 fail == — exit 0",
+      "verdict": "PASS"
+    },
+    {
+      "id": 5,
+      "name": "Kit scripts smoke test",
+      "cmd": "bash E:/hermes-orchestrator/scripts/smoke-test.sh",
+      "expected": "SMOKE: ALL GREEN — 84 passed, 0 failed",
+      "actual": "SMOKE: ALL GREEN — 84 passed, 0 failed — exit 0 (throwaway mktemp project, self-cleaned on success)",
+      "verdict": "PASS"
+    },
+    {
+      "id": 6,
+      "name": "Launch dry-run (devin)",
+      "cmd": "bash E:/hermes-orchestrator/scripts/launch-agent.sh devin /tmp/kits-verify-tk/la/T-101 /tmp/kits-verify-tk/la/_prompts/T-101.md --dry-run",
+      "expected": "prints canonical devin command, no side effects",
+      "actual": "exit 0; printed 'timeout 2400 devin --respect-workspace-trust=false --permission-mode dangerous --model swe-2-max -p --prompt-file C:/Users/atton/AppData/Local/Temp/kits-verify-tk/la/_prompts/T-101.md'; workdir and _logs empty afterwards (no log written)",
+      "verdict": "PASS"
+    },
+    {
+      "id": 7,
+      "name": "Launch rejects cline (D-015)",
+      "cmd": "bash E:/hermes-orchestrator/scripts/launch-agent.sh cline /tmp/kits-verify-tk/la/T-101 /tmp/kits-verify-tk/la/_prompts/T-101.md --dry-run",
+      "expected": "exit 2, mentions D-015",
+      "actual": "exit 2; 'ERROR: 'cline' is no longer a coding lane (D-015 Devin-only).'",
+      "verdict": "PASS"
+    },
+    {
+      "id": 8,
+      "name": "Launch rejects opencode (D-015)",
+      "cmd": "bash E:/hermes-orchestrator/scripts/launch-agent.sh opencode /tmp/kits-verify-tk/la/T-101 /tmp/kits-verify-tk/la/_prompts/T-101.md --dry-run",
+      "expected": "exit 2, mentions D-015",
+      "actual": "exit 2; 'ERROR: 'opencode' is no longer a coding lane (D-015 Devin-only).'",
+      "verdict": "PASS"
+    },
+    {
+      "id": 9,
+      "name": "One-command re-check (preflight)",
+      "cmd": "bash E:/hermes-orchestrator/scripts/preflight.sh",
+      "expected": "PREFLIGHT: NN passed, 0 failed",
+      "actual": "PREFLIGHT: 7 passed, 0 failed — exit 0",
+      "verdict": "PASS"
+    },
+    {
+      "id": 10,
+      "name": "bhkit install + hash compare",
+      "cmd": "powershell -NoProfile -ExecutionPolicy Bypass -File E:/hermes-browser-kit/scripts/install-bhkit.ps1 -WorkDir C:/Users/atton/AppData/Local/Temp/bhkit-verify",
+      "expected": "bhkit installed at %LOCALAPPDATA%\\hermes\\lib\\bhkit ('copied <file>' per file); file-by-file hashes identical vs E:/hermes-browser-kit/kit/bhkit (ignore __pycache__)",
+      "actual": "installed 8 file(s) to C:\\Users\\atton\\AppData\\Local\\hermes\\lib\\bhkit + wrote agent_helpers.py — exit 0; sha256 compare all 8 files identical (__init__.py, core.py, intercept.py, observe.py, ops.py, runtime.py, selftest.py, session.py); diff empty; no extra non-pycache files",
+      "verdict": "PASS"
+    },
+    {
+      "id": 11,
+      "name": "bhkit hello vs Chrome debug 127.0.0.1:9222",
+      "cmd": "bash E:/hermes-browser-kit/scripts/bhkit-run.sh /tmp/bhkit-verify/hello.py bhkit (workdir E:/hermes-browser-kit)",
+      "expected": "snippet completes with no traceback against Chrome debug 127.0.0.1:9222",
+      "actual": "exit 0, no traceback: 'bhkit ready 0.5.0' x2 (workspace agent_helpers.py seed auto-exec + embedded bootstrap), 'bhkit hello', 'bhkit imported: C:\\Users\\atton\\AppData\\Local\\hermes\\lib\\bhkit\\__init__.py'. browser_harness.run ensure_daemon() attached via BU_CDP_URL before exec",
+      "verdict": "PASS"
+    }
+  ],
+  "summary": {
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0
+  },
+  "deviations": [
+    "Check 11: bhkit-run.sh pinned venv (.../environments/c8665f59091846f3a5576e2fe8255c49/venv) no longer exists; built-in fallback selected installs/6e6d900815cdde0a/environments/6ee54b03076449f79bdbe13872f7f058/venv (browser_harness 0.1.13 verified present) — ran clean, no repo change needed.",
+    "Check 11: snippets/ dir absent from hermes-browser-kit (README references snippets/hello.py); hello.py authored to temp workdir = installer-generated agent_helpers.py bootstrap + hello/import lines per task card.",
+    "Check 10: MSYS TMPDIR=/tmp converted to Windows path via cygpath -m before passing to PowerShell (-WorkDir C:/Users/atton/AppData/Local/Temp/bhkit-verify).",
+    "Check 3: hermes CLI is on PATH (/c/Users/atton/AppData/Local/hermes/hermes-agent/.hermes/bin/hermes) — ran for real, not skipped.",
+    "Deliverable files already existed (written 08:18 today by an earlier run of this task, also 11/11 PASS); overwritten with this run's fresh evidence per pinned paths.",
+    "hermes-orchestrator git status: only pre-existing untracked (??) entries, identical before and after this run; zero tracked-file changes. hermes-browser-kit clean before and after (.bh-workspace gitignored).",
+    "Known evidence (devin auth status, live-vs-kit guard-hook md5) not re-derived per task card; check 3 re-confirmed hook registered+unchanged via live hermes hooks doctor.",
+    "Session toolchain-setup hook not actioned: task whitelist forbids writes to E:/NitroGen-main outside the two report files.",
+    "Temp dirs /tmp/kits-verify-tk and C:/Users/atton/AppData/Local/Temp/bhkit-verify deleted after report write; smoke-test mktemp dir self-cleaned."
+  ]
+}

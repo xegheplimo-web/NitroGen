@@ -28,3 +28,6 @@ assets/
 
 # Runtime evidence dirs (per-run screenshots/captures; sibling of out/)
 out_*/
+
+# IDE/agent caches
+.serena/

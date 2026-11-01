@@ -465,3 +465,144 @@ Du lieu dem nay (18/10): 042228 (tran live dau: 2444f, 3 skip), 043905 (1059f, 6
 game). Da merge:
 livelock fix, khop OCR dinh chu ("Böqu@t"), skipper chay ca frame giong-san (quiet), tick 2.5->1.2s,
 log focus pause. PENDING: verify live A-mapping (P0), episode_finalize (P1), SOUTH holdout (P2).
+
+## D-024 (2026-11-01 05:38) — Bot live VERIFIED + audit + GPT training brief
+- **Bot live VERIFIED** (run_20261101_live, 1200s): 2176f VALID bot_eval, lat p50 1.5ms,
+  phase_skips=18, Sếp xác nhận mắt thường bot điều khiển thật (mode "Tay cầm" giữ qua phiên).
+  Bot pause đúng khi game occluded (3026 frame guard chặn — top occluders: Hermes 316, Chrome 310);
+  effective_pitch_s=180.6, gap_share=0.839 (game unfocused khi em làm audit).
+- **GPT collab channel OK** (Chrome debug :9222 relaunch, thread c/6ae66ba0 "Huấn luyện").
+  Reply GPT (đã lưu out/fc/chatgpt_reply_20261101.md): giữ ResNet-18 baseline; P0 SOUTH spam
+  (audit mapping + ablation BCE + event metrics + human correction trước M2); P1 radar late
+  fusion (concat + MLP); P2 GRU 128 hidden + onset/duration head. Dùng làm PLAN, mỗi item
+  verify bằng gameplay thực (đã có gate).
+- **Audit 01/11** (out/fc/audit_20261101.md): 60 files · 510 nodes · 25 communities; py_compile
+  PASS toàn bộ; 0 secret; 0 test trong agent/nitrogen/ (test duy nhất nằm ở out/fc/); 12 risk
+  đánh dấu (R1-R12); R7 fail-open _scan_cmdline là risk safety gate mới phát hiện.
+- **Decide**: giữ ResNet-18; thứ tự GPT P0→P1→P2; không thêm test suite ngay (đo trước), P0b
+  correction data thu Sếp tham gia; P0c/P1/P2 dispatch Devin khi Sếp chốt.
+
+## D-025 (2026-11-01 06:00) — Fix eval stuck metric + so sánh 2 run
+- **Bug**: eval_run.py tính stuck bằng `idle_streak / fps` với fps của CẢ run (2176/1193.6 = 1.82,
+  bị kéo tụt bởi 876s occlusion) → streak 45 frame idle thật (cadence local ~10fps, ~4.3s active)
+  bị phóng đại thành "24.7s stuck", 6 false positive. Run cũ cũng bị nhẹ (4.9s → 4.3s thật).
+- **Fix**: đo idle theo ACTIVE time — cộng dt mỗi frame, chỉ tính gap ≤ 3× median gap (gap lớn hơn
+  là capture pause, không phải policy idle); thêm `active_seconds` vào eval.json; idle_max giờ là giây.
+- **Kết quả 2 run**: idle_max = 4.3s ở CẢ HAI (run_20261101 @1039.7s, run_20261021 @412.9s),
+  stuck ≥10s = 0 → DONE criterion "không đứng kẹt >10s" PASS cả hai run. Policy behavior ổn định.
+- **So sánh**: run_20261101 active 190.6s (16% wall) vs run_20261021 408.2s (34% wall) — run mới bị
+  occlude nhiều hơn (audit windows của em); press rate per active second: 0.84 vs 0.71/s — tương đương.
+- **Decide**: P0a (audit mapping + event metrics) em tự chạy; P0b (human correction) chờ Sếp cầm.
+
+## D-026 (2026-11-01 06:20) — P0a audit live A-mapping + event metrics (3 run, Devin build tooling)
+- **Devin CLI (swe-2-max, 20 min)**: xây `agent/audit_phases.py` + `agent/score_events.py`; 8 report JSON+MD
+  trong `out/fc/analysis/` cho 3 run. Verify EXIT=0: py_compile PASS, whitelist git status sạch (trừ
+  `.serena/` auto-config của tool Devin — vô hại, ghi note).
+- **Run p0a (mới, 01/11 05:56)**: 800s, 7124 frame, fps 8.9, pitch 81.6%, capture_guard 0 dirty/0 occluder
+  (run sạch nhất — game foreground suốt), lat p50/p95 1.5/1.7ms, policy_sha256 9557da8697ff15db ✓.
+  **phase_log presses=39 == summary.phase_skips=39 — MATCH chính xác.**
+- **A-mapping VERIFIED bằng code**: press A của skipper đi qua `menu_driver.press(pad, 'A', 0.12)` và chỉ ghi
+  vào `phase_log.jsonl` + `phase_*.jpg` — docstring phase_skip.py: "Nothing here ever enters the training
+  labels: it is separate from episode.jsonl on purpose" → 0/7124 episode frame có A là ĐÚNG DESIGN.
+  39/39 press có mtime anchor ±0.3s; 38/39 2-tick confirm (1 exception = same-tick rearm(new_screen)→press,
+  hợp lệ theo code); press→screen đổi trong 1-6 OCR tick (~1.2-7s), p50 0.0s, p90 1.2s.
+- **MIS-PRESS forensics (OCR lại full-res frames, 11/39 = 28% trên p0a; 5/18 run cũ)**: 7 press A trên
+  GAMEPLAY LIVE (n=25 'bo qua' scattered noise; n=68 'goi cau' HUD hint "Gọi cầu thủ"; n=104/179/429/447/533
+  'half' match từ scoreboard "HOME VISITOR HALF" hiệp 2; n=133 'an nut' fuzzy noise) — press A = pass button
+  trong lúc đang chơi; 2 press navigate vào MÀN CÀI ĐẶT giữa trận (n=556 'doi hinh' match từ "cai dat hinh anh";
+  n=559 'thay nguoi' — đã thoát được nhờ "Bỏ qua" thật, không biết settings có bị đổi không — UNKNOWN);
+  1 mislabeled-but-OK (n=81 màn halftime stats thật). **Root cause: 'half' prompt token đơn match scoreboard
+  hiệp 2; 'goi cau'/'an nut' match HUD hints.** Fix đề xuất: bỏ 'half' đơn hoặc yêu cầu token "HALF 1/2";
+  'goi cau'/'an nut' chỉ press khi non-pitch.
+- **Event metrics (proxy, chưa ground truth)**: run p0a cmd presses 411 (EAST 168 + SOUTH 243) = 0.653/act-s;
+  radar ball-candidate **pinned-or-teleporting** (47.5% implausible steps >0.45 frac/s) → chỉ 18 events
+  plausible-band (1.72/act-min), correlation cmd↔event lift 0.75-1.16 ≈ 1.0 (không coupling). **Kết luận:
+  radar pick_ball hiện tại KHÔNG đủ đếm chuyền/sút** — cần Human Demo #1 (Sếp chơi tay) trước, rồi P0c
+  nhãn tay ≥50 sự kiện để hiệu chuẩn (PLAN_FC_V2 M1 gate precision ≥85%, recall ≥75%).
+- **Decide**: P0a XONG. Bước kế tiếp theo PLAN_FC_V2 18/10: Human Demo #1 (Sếp chơi tay 15-20 phút, 40%
+  triển khai/chuyền, 25% phòng thủ, 20% tấn công/rê/sút, 10% bóng chết) — chờ Sếp. P0b fix prompts ('half',
+  'goi cau', 'an nut') queue cho Devin sau khi Sếp duyệt.
+
+## D-027 (2026-11-01 09:00) — Key-map chốt từ bảng Sếp + BC dataset v1 + T-KITS-INSTALL ĐÓNG
+- **Key-map CHỐT** (bảng Sếp paste 01/11 + 5 câu clarify): S→SOUTH, D→EAST, A→WEST, W→NORTH, Q→LEFT_SHOULDER
+  (kỹ thuật/gọi người 2), E→RIGHT_TRIGGER (chạy nhanh), Z→RIGHT_SHOULDER (sút xoáy/cứa lòng = RB+D),
+  C→LEFT_TRIGGER (che bóng/kèm thấp), SPACE→LEFT_TRIGGER (rê dính chân = LT+stick), SHIFT/L/RSHIFT→
+  RIGHT_SHOULDER (skill), mũi tên→LEFT_STICK (lx+/-, ly+/-). Phím phụ (CTRL+arrows, Backtick, F, R, V,
+  BACKSPACE, 1-10, X/CAPSLOCK macro) — Sếp chốt BỎ QUA cho BC v1; X/CAPSLOCK không vào VK_TO_TOKEN
+  (bot gửi tổ hợp gốc trực tiếp, macro chỉ tiện cho keyboard).
+- **build_bc_dataset.py PATCH**: hỗ trợ VK codes int (record_pad.py KEYBOARD mode — kb2 ghi raw VK) + key
+  names cũ (record_fc.py); helpers `_key_entries`/`_axes_from_arrows`; ưu tiên keys (held) trước buttons
+  (kb2 ghi buttons từ key_map CŨ Z→SOUTH/X→EAST — KHÔNG dùng); WASD là buttons, CHỈ mũi tên vào stick.
+- **BC dataset v1 ĐÃ BUILD**: `out/fc/bc/v1_kb2.npz` — 17,371 frame / 21 dims / 1 session. Positives:
+  EAST=4498 (D), RIGHT_TRIGGER=4647 (E), RIGHT_SHOULDER=3259 (SHIFT+Z), SOUTH=1150 (S), WEST=23 (A),
+  NORTH=32 (W), LEFT_TRIGGER=12 (SPACE). Axis non-zero lx=3986, ly=2624. moving=4753 (27.4%),
+  idle 8651 (49.8%). VK hiếm trong kb2: F=38, CTRL=31, W=32, A=23, SPACE=12, Z=6 — A/W/Z/SPACE/SPACE cần
+  Human Demo #1 bổ sung mới đủ cho BC v2.
+- **T-KITS-INSTALL ĐÓNG** (2 run Devin, cả 2 EXIT=0, 11/11 PASS / 0 failed / 0 skipped): run 1 PID 29052
+  (model mặc định, 08:18) + run 2 PID 23844 (swe-2-max theo card, 08:30, overwrite deliverables với
+  evidence fresh). bhkit lib `%LOCALAPPDATA%\hermes\lib\bhkit` khớp repo HEAD 8/8 sha256; hello snippet qua
+  `bhkit-run.sh` kềm Chrome `127.0.0.1:9222` (rc=0, `bhkit ready 0.5.0`; browser_harness 0.1.13 trong
+  fallback venv environments/6ee54b03… vì pinned venv hash missing). Deliverables: `agent_logs/
+  kits_install_verify.md` + `kits_install_result.json`. Cả 2 repo sạch 0 tracked-file changes; no git ops,
+  no source edits, no kills.
+- **Paste ChatGPT (pretrained)**: ResNet-18 ImageNet ĐÃ DÙNG sẵn (train_bc.py:93 IMAGENET1K_V1, torchvision
+  cache — không cần tải); fine-tune `--init-from` ĐÃ CÓ (warm-start từ TorchScript champion); GRU/temporal
+  head → P1 sau P0b (stack=3 đã có temporal context, cần đo fps trước); Google Research Football (TF 1.15,
+  archived), FifaBot (rule-based), WHAM (chuyển đổi phức tạp) → KHÔNG dùng. policy_s3.pt train trên
+  session1.npz (10,597 frame) với key-map GIỐNG bảng Sếp 100% cho 8 phím — fine-tune từ champion hợp lệ,
+  không carry-over bias mapping.
+- **EA chống bot (lưu ý)**: chỉ test Practice/Kick-off vs AI offline; không dùng bot ở Ultimate Team /
+  match online (anti-cheat).
+- **Decide**: chờ Sếp chốt Plan BC v1 — A) fine-tune từ policy_s3.pt trên v1_kb2.npz (~30s/epoch × 8 =
+  ~4 phút RTX 3090) hay B) train từ scratch ghép session1.npz + v1_kb2.npz. Sau train: A/B vs champion →
+  gameplay gate → P0b fix prompts → bot tự đá vs AI qua đêm.
+
+## D-028 — Plan A (fine-tune) + A/B PASS + gameplay gate run 1 PASS (01/11 09:35–09:55)
+
+**Quyết định:** Sếp chỉ đạo "triển khai bot tự đá" → theo phân quyền chọn Plan A (fine-tune từ champion).
+- **Train BC v1 (Plan A)**: `train_bc.py out/fc/bc/v1_kb2.npz --epochs 8 --batch 64 --lr 3e-4
+  --init-from out/fc/bc/policy_s3.pt --val-mode middle --out out/fc/bc/cand_kb2v1.pt`. Warm-start
+  missing=0 unexpected=0, lr backbone 3e-5 (mặc định lr/10). 4 epochs → early stop patience 3, best
+  val_loss **0.5275** (epoch 1), val_acc 0.894. `py_compile` + npz không overlap holdout session2
+  (0 file chung) — A/B hợp lệ.
+- **A/B vs champion (holdout session2 khóa, 2573 frame)**: macro_f1 cand **0.269** vs champion 0.228,
+  **Δmacro_f1 +0.0405**, 0 drops >0.02 → **CANDIDATE_PASS** (báo cáo `out/fc/bc/eval_kb2v1.json`).
+  Per-button cand: EAST P0.584/R0.695 (true 825), RB P0.441/R0.812 (true 591), RT P0.617/R0.671
+  (true 980), SOUTH P0.115/R0.326 (true 189). Champion chưa promote — cand giữ làm policy bot.
+- **Gameplay gate run 1 PASS kỹ thuật** (`out/fc/pad_gate_kb2v1`, 09:42–09:53): 6936 frame / 660 s,
+  fps 10.51, **pitch_pct 90.6%**, stick_on 52.5%, 2.71 phím/frame, min-hold giữ 1298 presses, latency
+  p50 1.7 ms / p95 2.6 ms, **7 phase-skip** (nhận đúng "Hết hiệp 1" + "Bỏ qua", rate-limited, press-once),
+  capture_guard 1180 checks / 0 dirty / 0 fg-other. Không stall, không rớt pad.
+- **Bằng chứng hành vi trong trận** (trận gate là trận ĐANG đá — bot nắm từ giữa trận): phase_log n=203
+  `wait_confirm hit="hiep 1"` trên màn thống kê hiệp 1 (0-0); n=242 `press hit="bo qua"` trên replay
+  (55:27). Bot đá cả hai hiệp + injury + replay mà không kẹt màn.
+- **Bật bot tiếp** (Sếp: "bật bot", 09:55): segment 2 PID 10636 `play_bc_pad.py --policy cand_kb2v1.pt
+  --seconds 600 --record out/fc/pad_run_kb2v1_2 --episode-type bot_eval --hud-every 10` — game còn
+  trong trận (41:10 vs AI) nên bot nắm tiếp ngay, không cần navigate menu.
+- **Supervisor qua đêm**: `agent/overnight_fc.py` khung đã viết (classify OCR: pitch/menu/result/loading;
+  pitch → segment; menu → navigate; stop file + max-hours). Navigation menu CHƯA calibrate — cần observe
+  pass sau trận đầu tiên để map luồng menu → Kick-off, rồi mới deploy vòng qua đêm.
+
+**Giới hạn:** vẫn chỉ Practice/Kick-off vs AI offline. Gate "IMPROVED" thật (PLAN_CL_V1 §5) vẫn cần
+thống kê nhiều trận — run này chỉ chứng minh bot đá được trận thật không stall.
+
+## D-029 — Supervisor qua đêm v2 dispatch Devin CLI + verify PASS (01/11 10:01–10:14)
+
+**Workflow:** theo lead-orchestrator — Devin CLI là lane coding duy nhất; card
+`agent_logs/devin_supervisor_card.md` (write-scope whitelist: chỉ `agent/overnight_fc.py`; cấm
+`.devin/**`, scaffold, commit). Preflight: `devin` 3000.11.x, auth OK, kit launcher
+`/e/hermes-orchestrator/scripts/launch-agent.sh` (--dry-run).
+- **Design chốt (D-029):** supervisor = segment-launch loop, KHÔNG tự nhấn phím nào (không import
+  vgamepad). classify: `pitch` (pixel gate + live HUD) / `waiting` (green/prompt, không clock — skipper
+  trong runner nhấn prompt audit: xac nhan/bat dau/nhan nut) / `menu` (tabs CLB — v1 KHÔNG navigate,
+  log + lưu PNG để calibrate) / `loading` / `no_window`. Segment launcher dùng
+  `--allow-non-pitch` để bot sống qua màn waiting. Stop: file `out/fc/overnight/STOP` + --max-hours.
+- **Devin hoàn thành** (~2 phút, overnight_fc.py 8715→13139 bytes): import `_looks_live` từ phase_skip
+  (heuristic audit P0b), classify 5-state, log JSONL rich (green_frac/dark/white/clock/tab/prompt).
+- **Verify độc lập (Hermes re-run gates):** AC1 py_compile PASS; AC2 classify smoke **6/6 PASS** (3 pitch
+  frame → pitch; menu_shot/menu_after_start/menu_back → waiting/menu, 0 mislabel); AC3 `--once
+  --observe` exit 0, log JSONL rich, 0 pad press; AC4 git scope sạch (2 file lạ auto_train_hidden.vbs +
+  kb_elevated_test.py xác minh pre-existing 10-26/07:04, trước dispatch 10:01).
+- **P1 (chưa làm):** observe pass sau trận đầu tiên để map luồng menu → Kick-off; nav vào trận mới thêm
+  sau khi có evidence. PAS supervisor của kit orchestrator (`E:\hermes-orchestrator\...supervisor_loop.py`,
+  2 proc) là infra lane khác — không đụng.

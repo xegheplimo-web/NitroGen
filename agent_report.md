@@ -1,230 +1,215 @@
-# Agent Report — T-108: No-Match Auto-Park (GPT GO verdict)
+# Agent Report — T-116 GATE-B P0: pilot harness + stage profiler + skill tagger
 
-## Status: DONE — implemented + unit-verified (281 tests run: 266 baseline + 15 new, all green; 1 pre-existing env error `radar_test` needs cv2, 7 pre-existing skips)
+## Status: DONE — implemented + unit-verified (327 tests: 293 baseline + 34 new, all green; 7 pre-existing env skips, 0 errors in this venv)
 
-Authority: `docs/gpt_consult_upgrade_loop_20261101.md` §4 — *"No-Match Auto-Park
-GO: n rounds không match → PARKED_NO_MATCH, notify 1 lần"*. PARKED semantics are
-**reused, not duplicated**: the `PARKED` state constant is imported from
-`agent/matchmaker_fsm.py` (T-105), and in-match evidence is computed by
-`agent/round_evaluator.py` (T-107, read-only import — the same FSM-parity
-radar-marker segmentation). `n = MAX_NO_MATCH_ROUNDS = 2`, a module constant,
-overridable per call / via `--max-no-match`.
+Authority: UNIFIED POLICY directive (2026-11-02) §4 (P0 capture/QA before train)
++ §7 GATE-B. Base: `main @ 06add81`. **No champion/policy/radar/matchmaker
+changes. No game interaction — everything below was built and verified
+offline/synthetically while the bot runs live in another shell.**
 
-Scope honoured strictly: **one new module + one new test file + a minimal
-launcher-loop patch + this report**. No edits to `play_bc_pad.py`,
-`play_core.py`, `radar.py`, pattern/jump thresholds, champion,
-`matchmaker_fsm.py` (import only), `round_evaluator.py` (import only). No
-commits, no installs. The launcher script outside the repo
-(`E:/hermes-orchestrator/scripts/...`) was NOT touched — see §5 for the
-adoption snippet.
+Scope honoured strictly — files touched:
 
-## Files
-
-- `agent/auto_park.py` (new) — the watcher: `check_round()`, `is_parked()`,
-  `reset()`, `status()`, CLI `python -m agent.auto_park`. Pure stdlib.
-- `agent/auto_park_test.py` (new, 15 tests, all synthetic).
-- `agent/overnight_fc.py` (patched, minimal) — `--no-match-auto-park` flag,
-  default OFF.
-- `agent_report.md` (this file).
-
-`git status`: ` M agent/overnight_fc.py`, ` M agent_report.md`,
-`?? agent/auto_park.py`, `?? agent/auto_park_test.py` — nothing else.
-
-## 1. Parked semantics
-
-| Disposition | Meaning | Exit code | Marker `state` | Notify |
-|---|---|---|---|---|
-| `WATCHING` | streak below threshold | 0 | file not created (or stays `CLEARED`) | none |
-| `PARKED` | `>= MAX_NO_MATCH_ROUNDS` **consecutive** no-match rounds | **3** (`auto_park.EXIT_PARKED`) | `PARKED` + `reason=PARKED_NO_MATCH` | exactly **one** `PARKED_NO_MATCH reason=...` per park episode |
-| `CLEARED` | parked, then a finished round with `in_match_seconds >= MIN_IN_MATCH_S` (10.0 s, evaluator's own bar) **or** owner `--reset` | 0 | `CLEARED` + `reason=match_resumed`/`owner_reset` | exactly one `PARK_CLEARED reason=...` |
-| `IN_PROGRESS` | round dir has no `summary.json` AND an artefact mtime fresher than `IN_PROGRESS_GRACE_S` (30 s) | 0 | untouched | none — never counted |
-
-Rules that hold across the table:
-
-- **No-match evidence** (fail-closed): `in_match_seconds < MIN_IN_MATCH_S`,
-  evaluated from `radar.jsonl` marker rows via `round_evaluator.evaluate_round`
-  — the pitch gate alone cannot prove IN_MATCH (menu greens leak,
-  `play_bc_pad.py:362`). Missing `radar.jsonl` → `0.0 s` → no-match; missing
-  `episode.jsonl`/round dir → no-match (`evidence` field says which).
-- **Crashed round counts**: no `summary.json` + cold artefacts = finished, and
-  it produced no match → counted. Only a *live* writer is skipped.
-- **Marker is a phoenix file**: `out/fc/autonomous_park_ready.json` is written
-  `tmp + os.replace` (same-dir atomic) and is *rewritten* on every disposition
-  change — never hard-deleted. Consumers must read `state`, not just existence.
-- **Counters** live in `out/fc/autonomous_park_state.json` (also atomic):
-  `consecutive_no_match_rounds`, `notified` (per-episode dedup),
-  `recovery_attempts`, `last_in_match_at`, `last_valid_radar_at`, `history`
-  (last 20 round verdicts).
-- **Streak resets on any real match**; a re-park after a clear notifies again
-  (notify is per park *episode*, not per process lifetime).
-- GPT §4 park-record fields at round level: `reason`, `last_in_match_at`,
-  `last_valid_radar_at`, `consecutive_no_match_rounds`, `pad_owner_count`,
-  `recovery_attempts`, `episode_paths`, `history`. Frame-level fields
-  (`phase_history`, `phase_confidence`, `last_ui_cues`, `focus_status`,
-  `last_action`) belong to the in-round FSM park in `matchmaker_fsm.py` and are
-  deliberately not duplicated.
-
-## 2. Notify path
-
-1. stdout line: `PARKED_NO_MATCH reason=no_match_rounds>=2 consecutive=N round=<name> in_match_seconds=<s> evidence=<src>`
-   (or `PARK_CLEARED reason=match_resumed|owner_reset ...`).
-2. One appended line to `out/fc/notify.log` when a notify path is supplied
-   (CLI default `<state-dir>/notify.log`, `'none'` disables; library default:
-   no file). No UI popups — tail the file or pipe stdout.
-3. Process exit code **3** whenever the resulting disposition is PARKED —
-   including `--status` while parked, so scripts can branch on `$?`.
-
-## 3. Supervisor integration — exact diff (`agent/overnight_fc.py`)
-
-```diff
- try:
-     from phase_skip import (ADVANCE_PROMPTS, FUSED_PROMPTS, _CLOCK_RE,
-                             _looks_live, _norm, _phrase_hit, _tok_eq)
-+
-+try:  # T-108 no-match auto-park watcher (pure stdlib — safe next to cv2 imports)
-+    from agent import auto_park  # noqa: E402
-+except ImportError:  # pragma: no cover
-+    import auto_park  # noqa: E402
-```
-
-```diff
--def run_segment(policy: str, seconds: float, record_dir: Path) -> int:
--    """One segment = one play_bc_pad subprocess ..."""
-+def run_segment(policy: str, seconds: float, record_dir: Path,
-+                radar_log: bool = False) -> int:
-+    """... radar_log=True adds --radar-log so the watcher gets radar.jsonl."""
-     cmd = [str(PY), str(REPO / "agent" / "play_bc_pad.py"), "--policy", policy,
-            "--seconds", str(seconds), "--record", str(record_dir),
-            "--episode-type", "bot_eval", "--hud-every", "10", "--allow-non-pitch"]
-+    if radar_log:
-+        cmd.append("--radar-log")
-```
-
-```diff
-+    ap.add_argument("--no-match-auto-park", dest="no_match_auto_park",
-+                    action="store_true",
-+                    help="T-108: after each segment evaluate in-match evidence; park the "
-+                         "loop + exit 3 after auto_park.MAX_NO_MATCH_ROUNDS consecutive "
-+                         "no-match rounds (adds --radar-log to segments so radar.jsonl exists)")
-```
-
-```diff
--                code = run_segment(args.policy, args.segment_seconds, seg)
-+                code = run_segment(args.policy, args.segment_seconds, seg,
-+                                   radar_log=args.no_match_auto_park)
-                 log({"action": "segment_done", "exit": code, "dir": seg.name})
-                 if code == 0 and (seg / "summary.json").exists():
-                     matches_done += 1
-+                if args.no_match_auto_park:
-+                    verdict = auto_park.check_round(
-+                        seg, state_dir=REPO / "out" / "fc",
-+                        notify_log=REPO / "out" / "fc" / auto_park.NOTIFY_NAME)
-+                    log({"event": "auto_park", "state": verdict["state"],
-+                         "consecutive": verdict["consecutive_no_match_rounds"],
-+                         "in_match_seconds": verdict.get("in_match_seconds"),
-+                         "evidence": verdict.get("evidence")})
-+                    if verdict["state"] == auto_park.PARKED:
-+                        log({"event": "stop", "reason": auto_park.PARK_REASON,
-+                             "marker": verdict.get("marker")})
-+                        run_log.close()
-+                        return auto_park.EXIT_PARKED
-```
-
-Notes on the patch:
-
-- **Default OFF** — without the flag the supervisor behaves exactly as before
-  (no check, no `--radar-log`, no early exit).
-- The flag *implies* `--radar-log` on segments: without it the runner writes no
-  `radar.jsonl` (and no `meta.json` — both are gated on `--radar-log` in
-  `play_bc_pad.py:236-262`), which the watcher correctly reads as no-match.
-- The supervisor **never exits silently**: an `auto_park` log row is written
-  every segment, and a `stop` row with the marker path precedes `return 3`.
-
-## 4. CLI contract (documented exit codes)
-
-```
-python -m agent.auto_park --round <dir> [--state-dir out/fc] [--notify-log p|'none']
-                          [--max-no-match 2] [--min-in-match-s 10] [--json]
-python -m agent.auto_park --status [--state-dir out/fc] [--json]
-python -m agent.auto_park --reset  [--state-dir out/fc]
-```
-
-- `0` — keep going (`WATCHING` / `CLEARED` / `IN_PROGRESS` / not parked)
-- `3` — parked (`check_round` result, or `--status` while parked)
-- `2` — argparse usage error
-
-`--status` prints `state=... consecutive_no_match_rounds=... last_in_match_at=...`;
-`--reset` is the owner-resume lane (*"lệnh owner"*) — rewrites the marker to
-`CLEARED`/`owner_reset` and zeroes the streak.
-
-## 5. Recommendation — supervisor v6 programmatic usage (external launcher)
-
-The real launcher (`E:/hermes-orchestrator/scripts/...`) wraps this repo's
-runner. Two adoption paths:
-
-**A. Preferred — in-loop** (next relaunch): add the flag to the overnight
-supervisor invocation; it owns park/exit-3 itself:
-
-```
-python agent/overnight_fc.py --matches 30 --no-match-auto-park
-# exit 3 -> park hit; marker at out/fc/autonomous_park_ready.json
-```
-
-**B. External watcher** (no relaunch needed — works around the existing
-loop): after each finished round dir, call the module and branch on exit code:
-
-```python
-import subprocess, sys
-from agent import auto_park                       # repo on sys.path
-
-def after_round(round_dir) -> bool:
-    """True = keep looping; False = parked, stop launching."""
-    code = subprocess.call([sys.executable, "-m", "agent.auto_park",
-                            "--round", str(round_dir)], cwd=REPO)
-    return code != auto_park.EXIT_PARKED          # 3 -> park
-
-# pre-launch guard (optional): skip new rounds while parked
-if auto_park.is_parked("out/fc"):                  # reads the marker
-    ...                                            # wait for owner / a match
-
-# owner resume from an admin console:
-subprocess.call([sys.executable, "-m", "agent.auto_park", "--reset"], cwd=REPO)
-```
-
-Both paths share the same state dir (`out/fc`), notify log
-(`out/fc/notify.log`), and marker — they compose safely; notify dedup is
-enforced by the state file, not the caller.
-
-## 6. Verification
-
-| Check | Result |
+| file | kind |
 |---|---|
-| `python -m unittest agent.auto_park_test -v` | 15/15 OK |
-| `python -m unittest discover -s agent -p "*_test.py"` | 281 run; 1 pre-existing error (`radar_test`: `cv2` absent in this venv — baseline-inherited, not a regression), 7 pre-existing skips |
-| `py_compile agent/auto_park.py agent/overnight_fc.py` | clean |
-| CLI end-to-end (synthetic rounds, real `python -m agent.auto_park`) | round1 → `WATCHING` rc 0; round2 → `PARKED_NO_MATCH` + rc 3; `--status` → rc 3; `notify.log` exactly 1 park line; `--reset` → marker `CLEARED`/`owner_reset` rc 0 |
+| `agent/stage_timings.py` | new |
+| `agent/stage_timings_test.py` | new (8 tests) |
+| `agent/pilot_recorder.py` | new |
+| `agent/pilot_recorder_test.py` | new (12 tests) |
+| `agent/skill_tagger.py` | new |
+| `agent/skill_tagger_test.py` | new (14 tests) |
+| `agent/play_bc_pad.py` | patched, **exactly 10 added lines, 0 removed** |
+| `docs/PILOT_RUNBOOK.md` | new |
+| `agent_report.md` | this file |
 
-Required-test coverage map: happy park (`test_two_consecutive_no_match_rounds_park`),
-boundary (`test_one_no_match_round_does_not_park`), recovery
-(`test_parked_then_match_clears`, `test_match_resets_streak`,
-`test_owner_reset_clears_park`), notify-once (`test_notify_exactly_once_while_parked`),
-atomic marker (`test_marker_write_is_atomic` + phoenix check inside
-`test_parked_then_match_clears`), supervisor flag (`test_supervisor_flag_wired`),
-exit code (`test_cli_exit_code_3_when_parked`), missing radar
-(`test_missing_radar_jsonl_is_no_match`), in-progress guard
-(`test_round_in_progress_is_skipped`, `test_stale_unfinished_round_counts`),
-plus `test_match_round_does_not_count`, `test_missing_round_dir_is_no_match`,
-`test_min_in_match_boundary`.
+**T-104 collision avoidance — untouched files** (verified via `git status`):
+`agent/learning_loop.py`, `agent/auto_train.py`, `agent/eval_idle_metrics.py`,
+`agent/calibrate_thresholds.py`, `agent/build_replay_kb3.py`,
+`agent/eval_checkpoint.py` — plus `out/fc/bc/holdout.json`, `data/manifests/*`,
+`data/feature_cache/*` (the lock tables / data lanes T-104 and the training
+pipeline own). `agent/dataset_qa.py`, `agent/round_evaluator.py`,
+`agent/record_pad.py`, `agent/radar.py` were **read/imported only**.
 
-## 7. Caveats
+## 1. `agent/stage_timings.py` — per-stage p50/p95 profiler
 
-- **Threshold semantics**: a "match" means `in_match_seconds >= 10 s` of
-  radar-marker-verified IN_MATCH across the *whole* segment — a round that
-  reached matchmaking but never got in still counts as no-match (the intent).
-- **Without `--radar-log`** the runner records no marker evidence, so flag-on
-  segments must carry it — wired automatically; if `agent/radar.py` fails to
-  import inside the runner, rounds degrade to no-match (fail-closed by spec).
-- **`--status` exits 3 while parked** — deliberate (scriptable); parse `--json`
-  if a probe is needed without the exit semantics.
-- cv2-less environments cannot import `overnight_fc` at all; the wiring test
-  is therefore a source-level check, which is all that can run in this venv.
+`StageTimer(enabled, out, clock)` — a boundary profiler. `begin()` commits the
+pending row and opens a new one; `tick(name)` attributes wall-since-last-mark
+to `name`; `stage(name)` is the context-manager form; `summary()` gives
+n/p50/p95/mean over complete rows. Rows stream to
+`<record>/stage_timings.jsonl` (write+flush per row — same crash-safe
+convention as `episode.jsonl`). Pure stdlib; `enabled=False` makes every call
+a no-op — **zero behaviour change when the flag is absent**.
+
+Stage vocabulary (loop order): `capture` (DxgiCapture.grab), `preprocess`
+(occlusion guard + resize + pitch gate v3 + phase-skip prompt check),
+`inference` (stack+tensor+model+sigmoid+cpu readback), `radar`
+(`radar.extract`, ~0 when `--radar-log` off), `pad` (PlayCore decision + dc log
++ ViGEm apply), `log` (radar/hud/video/jpeg/episode/probs writes). The
+rate-limiter sleep + tail land in derived `other = total − sum(stages)`.
+Skip-path iterations (unfocused/occluded/off-pitch/grab-None) commit as
+incomplete rows — counted, excluded from stage p50/p95, so pause churn never
+pollutes the numbers.
+
+### play_bc_pad.py patch — the one existing-file edit
+
+Exactly **10 added lines** (`git diff --numstat` = `10 0`):
+
+```
++from agent.stage_timings import StageTimer            (imports)
++    ap.add_argument("--stage-timing", action="store_true", help=...)   (argparse)
++    st = StageTimer(enabled=args.stage_timing, out=out) (after `out = ...`)
++        st.begin()                                     (top of while body)
++        st.tick("capture")      after cap.grab()
++        st.tick("preprocess")   after phase-skipper prompt check
++        st.tick("inference")    after probs/axes cpu readback
++        st.tick("radar")        after radar_extract block
++        st.tick("pad")          after pad.update() block
++        st.tick("log")          after probs_fp write block
+```
+
+### Expected per-stage shape (GATE-A VERIFIED anchors + synthetic dry-run)
+
+GATE-A (AUDIT_BASELINE §5, v5_r2): fps_loop **9.62 vs target 12**, dt median
+84 ms, inference p50 **1.61 ms** / p95 2.18 ms → loop bottleneck is
+capture+preprocess+log, NOT inference (the exact pitfall directive §4 names).
+`radar.py` docstring measures extract ≈ 2.4 ms/frame live. So the expected
+profile of a gated iteration at 12 fps (83 ms budget): work ≈ 20–35 ms, the
+rest is `other` (rate-limiter sleep) — **unless** log writes (JPEG churn) or
+the phase-skipper OCR spikes inflate p95.
+
+Synthetic dry-run (120 iterations, FakeClock, GATE-A-shaped jitter + a 5%
+log-stall injection — `agent/stage_timings_test.py` machinery):
+
+| stage | p50_ms | p95_ms | mean_ms |
+|---|---|---|---|
+| capture | 5.24 | 8.56 | 5.55 |
+| preprocess | 9.88 | 14.10 | 9.98 |
+| inference | 2.06 | 2.98 | 2.07 |
+| radar | 2.49 | 4.16 | 2.66 |
+| pad | 0.88 | 1.40 | 0.93 |
+| log | 10.82 | **47.64** | 13.38 |
+| other | 57.16 | 60.80 | 57.14 |
+| **total** | 89.34 | 129.67 | 91.71 |
+
+This is the shape to expect: inference flat ~2 ms; `log` p50 ~10 ms with a
+heavy p95 tail (JPEG/disk stalls are the prime suspect for dt p95 = 145 ms);
+`other` ≈ 57 ms of idle budget. Real numbers land after the next recorded
+segment runs with `--stage-timing` — the flag is OFF everywhere else, so the
+live bot is unaffected.
+
+## 2. `agent/pilot_recorder.py` — HUMAN capture CLI + QA gate
+
+```
+python -m agent.pilot_recorder --out out/fc/dataset/<name> --seconds N
+    [--context attack|defense|mixed] [--gameplay-version <free-text>]
+    [--input-source pad|keyboard] [--calibration-seconds 20] [--qa-* ...]
+```
+
+Records the real controller/keyboard + `dataset.jsonl` + `radar.jsonl` +
+`frames/` + `video.mp4`, reusing `record_pad` primitives by import
+(`read_pad`/`read_keyboard`/`parse_key_map`/`load_xinput`/`pick_pad` +
+`BUTTON_MASK_TO_TOKEN`/`TRIGGER_THRESHOLD`), `DxgiCapture`, `CaptureGuard`,
+`radar.extract`. Never runs a model, never presses pads, never touches menus
+or the holdout. meta.json: `episode_type=human_pilot`, `label_source=HUMAN`,
+`rights_status=own`, `context`, `gameplay_version` **verbatim free-text**,
+input scheme + controller-map version + argv.
+
+**QA gate** (the "Không thu hàng giờ khi pilot fail" rule): at
+`--calibration-seconds` (default 20) the harness scores the label stream —
+`timestamp_skew_ms_p50/p95` (|dt−period|), `drop_frame_rate`,
+`double_label_count` (duplicate `i` + sub-2.5-sample bounce),
+`stuck_button_count` (digital token held ≥3 s; analogue triggers exempt —
+holding sprint is normal), `keyboard_vs_pad_mismatch` (raw input word vs
+emitted tokens), `radar_coverage`. Any threshold exceeded → `pilot_qa.json`
+(fail reasons) + **exit 4**; pass → banner + continue to `--seconds`.
+`pilot_qa.json` is written atomically (tmp+replace) in both outcomes.
+Exit codes: `0` done+pass · `4` QA fail · `2` setup abort (no window/pad/stack).
+
+## 3. `agent/skill_tagger.py` — offline per-skill segmenter
+
+Pure functions over logs; deterministic; no video decode (frames never
+opened). Reads `dataset.jsonl` (record_pad `buttons` tokens **and**
+record_fc-era `keys` names via the canonical FO4 map shared with
+`episode_finalize.py`: `KeyS`→SOUTH, `KeyD`→EAST, `KeyA`→WEST, `KeyW`→NORTH,
+`KeyQ`→LB, `KeyZ`→RB, `KeyC`→LT, `KeyE`→RT) and `episode.jsonl` (bot rows),
+aligns `radar.jsonl` on `i` (file-name digits fallback).
+
+- **switch**: every LEFT_SHOULDER depress → segment; when radar exists the
+  evidence records marker ('+' cursor) position before/after + jump distance
+  (T-106-tracker-shaped success evidence).
+- **pass**: SOUTH depress + handoff inside 1.2 s — ball relocates ≥0.08 or
+  marker teleports ≥0.20 (control moved to receiver); else `null`/`no_handoff`.
+- **shot**: EAST depress + shooter (ball, marker fallback) in the opponent
+  third (`--attack-direction right|left|auto`; auto = median own-blob x).
+- **defense**: contiguous windows, radar ok + ball in own third + input
+  active, merge ≤0.5 s holes, emit ≥0.8 s.
+- **null tag**: radar-less or evidence-less candidates are logged with
+  `skill_tag: null` + `reason` (`no_radar`/`no_handoff`/`not_opp_third`/
+  `no_position`) — the required "no tag for missing radar" behaviour.
+
+Output: `skill_tags.jsonl` (byte-stable, sha256-verified in tests) +
+`skill_tags.summary.json` coverage ledger (per-session radar coverage,
+per-skill counts, totals).
+
+### Dry-run on the real ledger (offline, read-only — sanity check)
+
+`--ledger E:/NitroGen-main/out/fc/ledger.jsonl --attack-direction auto` →
+13 VALID sessions, **4746 events: 134 switch / 235 pass / 66 shot / 81
+defense / 4230 null** (sha d56ccab6…). Cross-checks that came out consistent:
+`run_20261101_live` and all no-radar sessions → `lb=0`-compatible nulls;
+`pad_run_s3_dc1` (the defense-controller run) → 134 switch + 167 pass
+segments; `session1`/`session2`/`kb2` → 0 geometry tags (no radar.jsonl —
+exactly the gap the GATE-B pilot sessions will fill, since pilot_recorder
+writes radar.jsonl natively).
+
+## 4. `docs/PILOT_RUNBOOK.md` — operator manual
+
+Setup + the three context commands (attack/defense/mixed verbatim), the QA
+gate table (metric → meaning → default limit → exit 4 semantics), the
+do/don't list for Sếp (**no Alt-Tab, keep window focus, no macros/injected
+input, don't hold buttons "to be safe"**, occlusion guard drops covered
+frames), artifact table, and the post-session tagger/profiler commands.
+
+## 5. Verification
+
+| check | result |
+|---|---|
+| `python -m unittest discover -s agent -p "*_test.py"` | **327 run, OK** (293 baseline + 34 new; 7 pre-existing skips; `radar_test` cv2-error absent in this venv) |
+| `git diff --numstat agent/play_bc_pad.py` | `10 0` — 10 added, 0 removed |
+| `python agent/play_bc_pad.py --help` (real venv) | parses; `--stage-timing` present |
+| imports in cv2-less env | `stage_timings`, `pilot_recorder`, `skill_tagger` all import (stdlib tops) |
+| `py_compile` all touched files | clean |
+| real-ledger tagger dry-run | deterministic sha, sane coverage table |
+
+Required-test coverage map: ON/OFF equivalence + default-off no-op
+(`test_disabled_is_noop`, `test_on_off_equivalence_same_path`), stage
+durations + other (`test_stage_durations_and_other`), skipped/incomplete rows
+(`test_skipped_iterations_counted_not_written`,
+`test_incomplete_row_not_complete`), CM form (`test_context_manager_stage`),
+p50/p95 (`test_summary_percentiles`), runner wiring
+(`test_play_bc_pad_flag_patch`); QA pass/fail paths incl. skew, drop,
+double-label (bounce **and** duplicate-i), stuck-button, mismatch, radar,
+insufficient-rows, **exit 4** (`qa_exit_code` asserts in every FAIL test),
+pilot_qa atomic write, manifest fields (gameplay_version verbatim,
+human_pilot/HUMAN); skill tagger switch-from-LB-history, key-name mapping,
+pass handoff (ball-move **and** marker-jump), shot-in-opponent-third +
+direction flip, defense window + idle rejection, null-on-missing-radar,
+ledger discovery, **stable sha**; runbook exists + parseable headings.
+
+## 6. Caveats / notes for next lane
+
+- `attack_direction` is a CLI/config parameter, never inferred per-event —
+  auto = median own-x heuristic; halves flip it mid-match, so per-segment
+  callers should prefer explicit `left|right` when known (documented in
+  runbook + tagger docstring).
+- `double_label` bounce bar = 2.5×frame-period edge gap (release+repress
+  inside ~1.5 samples at 15 fps — impossible as a deliberate double-tap).
+- `null` tag rows are candidates awaiting radar — a radar-enabled pilot
+  session (or a future radar re-extract over frames/) turns them evaluable;
+  they are deliberately NOT dropped so the coverage ledger shows the gap.
+- stage `other` deliberately contains the rate-limiter sleep — it is the
+  answer to "where did 84 ms go", not measurement noise.
+- `pilot_recorder` aborts with exit 2 at setup when `radar`/cv2 can't import
+  (a pilot without radar is useless for skill tags); a session that ends
+  before the calibration window is still QA-scored on what exists — below
+  `min_rows` it FAILs (exit 4), which is the intended "couldn't verify"
+  disposition.

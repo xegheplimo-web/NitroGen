@@ -1,0 +1,142 @@
+"""Functional core of play_bc_pad — pure state -> pad-command decision logic (FC-P0).
+
+The shell (agent/play_bc_pad.py) owns every side effect: DXGI capture, the policy
+network, the ViGEm pad object, the phase skipper and all log files. This module
+owns everything between "model outputs + radar state" and "pad command" — the
+code that used to live inline in main():
+
+  probs + thresholds -> raw_on          (independent per-action sigmoid cuts)
+  raw_on + hold state -> pressed/held   (--btn-min-hold: a fired button keeps its
+                                        slot for N frames; BCE cannot express
+                                        "hold A for ~150 ms")
+  raw stick + EMA + deadzone -> lx, ly  (--stick-ema, --stick-threshold)
+  pressed + radar + timing -> DC overlay (DefenseController may append
+                                        LEFT_SHOULDER and arm its hold)
+
+Purity rules (enforced by agent/play_core_test.py): no I/O imports — no cv2,
+torch, vgamepad, win32, dxcam, os/sys, time or file access. The wall clock is an
+argument (now_s); the DefenseController is injected; the radar row is a plain
+dict. That is what makes the whole pipeline golden-replayable from a record
+directory (agent/golden_replay.py).
+
+Per-frame interface:
+
+    core = PlayCore(CoreConfig(thresh=..., btn_min_hold=2, ...), dc=dc_or_None)
+    cmd = core.step(probs, lx_raw, ly_raw, now_s, radar_state=rr_or_None)
+    core.reset()          # input paused (unfocused / occluded / off-pitch)
+
+`radar_state` is the dict radar.extract() returns; ok=False rows (or None) feed
+empty blobs/ball to the controller exactly like the live loop did.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+
+from nitrogen.shared import BUTTON_ACTION_TOKENS  # pure: a list of token names
+
+# The six tokens the pad can take (TOKEN_TO_BUTTON in play_bc_pad maps these to
+# vgamepad enums — the enums live in the shell, the names live here). START,
+# BACK, GUIDE, dpad and thumb clicks stay unmapped on purpose: a stray START
+# opens the pause menu mid-match.
+PAD_TOKENS = ("SOUTH", "EAST", "WEST", "NORTH", "LEFT_SHOULDER", "RIGHT_SHOULDER")
+TRIGGER_TOKENS = ("LEFT_TRIGGER", "RIGHT_TRIGGER")
+SWITCH_BUTTON = "LEFT_SHOULDER"
+
+# (probs index, token) pairs in BUTTON_ACTION_TOKENS order — this ordering is
+# observable: it defines iteration order of raw_on and therefore the order of
+# names inside `pressed`/`held` in episode.jsonl.
+ACTIVE_IDS = [(i, name) for i, name in enumerate(BUTTON_ACTION_TOKENS)
+              if name in PAD_TOKENS or name in TRIGGER_TOKENS]
+LT_ID = BUTTON_ACTION_TOKENS.index("LEFT_TRIGGER")
+RT_ID = BUTTON_ACTION_TOKENS.index("RIGHT_TRIGGER")
+
+
+@dataclass
+class CoreConfig:
+    """Every tunable the pure decision path uses; mirrors the live CLI flags."""
+    thresh: dict = field(default_factory=dict)   # token -> sigmoid cut (--thresholds)
+    button_threshold: float = 0.5                # fallback cut (--button-threshold)
+    stick_threshold: float = 0.25                # deadzone on the smoothed stick
+    stick_ema: float = 0.4                       # EMA factor; 0 = raw model output
+    btn_min_hold: int = 2                        # frames a fired button stays on
+    press_hist_maxlen: int = 200                 # entries fed to the DC (deque cap)
+
+
+@dataclass
+class PadCommand:
+    """One gated frame's pad state + diagnostics — everything the shell needs
+    to drive the pad and write episode.jsonl/dc_log.jsonl without re-deciding."""
+    buttons: list          # ordered pressed names (ACTIVE_IDS order; DC-added last)
+    held: list             # names on this frame only via the min-hold rule
+    lt: int                # 0 or 255
+    rt: int                # 0 or 255
+    lx: float              # smoothed + deadzoned stick, [-1, 1]
+    ly: float
+    dc: dict | None        # DefenseController.decide() result, or None when off
+
+
+class PlayCore:
+    """Stateful per-frame decision machine. State is exactly the live loop's:
+    per-button min-hold countdown, the stick EMA, the DC press history. reset()
+    clears the two that the pause branches cleared in main() (hold + EMA)."""
+
+    def __init__(self, cfg: CoreConfig | None = None, dc=None):
+        self.cfg = cfg or CoreConfig()
+        self.dc = dc
+        self.hold: dict[str, int] = {}
+        self.ema_lx = self.ema_ly = 0.0
+        # Press history exists only when the DC does (same as the live loop):
+        # (now_s, frozenset(pressed)) appended BEFORE each decide, so the
+        # controller sees the policy stream without its own pending append.
+        self.press_hist: deque | None = (
+            deque(maxlen=self.cfg.press_hist_maxlen) if dc is not None else None)
+
+    def reset(self) -> None:
+        """Drop smoothing/commitment state so a stale direction cannot carry
+        across a pause (unfocused / occluded / off-pitch branches)."""
+        self.ema_lx = self.ema_ly = 0.0
+        self.hold.clear()
+
+    def step(self, probs, lx_raw: float, ly_raw: float, now_s: float,
+             radar_state: dict | None = None) -> PadCommand:
+        """One gated frame: model outputs + radar + clock -> pad command."""
+        thresh = self.cfg.thresh
+        raw_on = {name: probs[i] > thresh.get(name, self.cfg.button_threshold)
+                  for i, name in ACTIVE_IDS}
+        held = []
+        for name, on in raw_on.items():
+            if on:
+                self.hold[name] = self.cfg.btn_min_hold - 1
+            elif self.hold.get(name, 0) > 0:
+                self.hold[name] -= 1
+                held.append(name)
+                raw_on[name] = True
+        pressed = [n for n in raw_on if raw_on[n] and n not in TRIGGER_TOKENS]
+        lt = 255 if raw_on.get("LEFT_TRIGGER") else 0
+        rt = 255 if raw_on.get("RIGHT_TRIGGER") else 0
+
+        if self.cfg.stick_ema > 0:
+            self.ema_lx = self.cfg.stick_ema * self.ema_lx + (1.0 - self.cfg.stick_ema) * lx_raw
+            self.ema_ly = self.cfg.stick_ema * self.ema_ly + (1.0 - self.cfg.stick_ema) * ly_raw
+        else:
+            self.ema_lx, self.ema_ly = lx_raw, ly_raw
+        lx, ly = self.ema_lx, self.ema_ly
+        if abs(lx) < self.cfg.stick_threshold:
+            lx = 0.0
+        if abs(ly) < self.cfg.stick_threshold:
+            ly = 0.0
+
+        dec = None
+        if self.dc is not None:
+            self.press_hist.append((now_s, frozenset(pressed)))
+            ok = bool(radar_state and radar_state.get("ok"))
+            dec = self.dc.decide(radar_state["blobs"] if ok else [],
+                                 self.press_hist, now_s, True,
+                                 ball=(radar_state.get("ball") if ok else None))
+            if dec["action"] == "switch" and SWITCH_BUTTON not in pressed:
+                pressed.append(SWITCH_BUTTON)
+                self.hold[SWITCH_BUTTON] = self.cfg.btn_min_hold - 1
+
+        return PadCommand(pressed, held, lt, rt, lx, ly, dec)

@@ -64,6 +64,11 @@ try:  # rule layer: LB player-switch when the radar marker sits far from the bal
 except Exception:  # pragma: no cover
     DefenseConfig = DefenseController = None
 
+try:  # functional core: probs + radar + clock -> pad command (FC-P0; pure, no I/O)
+    from play_core import CoreConfig, PlayCore
+except Exception:  # pragma: no cover
+    CoreConfig = PlayCore = None
+
 # Only these tokens are allowed to reach the pad: a stray START would open the pause menu mid-match.
 TOKEN_TO_BUTTON = {
     "SOUTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
@@ -170,6 +175,10 @@ def main() -> int:
         print(f"[abort] window {args.title!r} not found")
         return 2
 
+    if PlayCore is None:
+        print("[abort] agent/play_core.py failed to import (needed for the decision path)")
+        return 2
+
     model = torch.jit.load(args.policy, map_location="cpu").eval()
     policy_sha = _sha256(Path(args.policy))
 
@@ -258,10 +267,9 @@ def main() -> int:
 
     # Defense overlay (job kb5): decides when to tap LEFT_SHOULDER from radar geometry.
     # Constructed only when --defense-controller is passed; every tunable falls back to
-    # DefenseConfig's defaults. press_hist feeds the anti-stuck silence check.
+    # DefenseConfig's defaults. The press history it needs lives inside the core.
     dc = None
     dc_fp = None
-    press_hist: deque | None = None
     if args.defense_controller:
         if DefenseController is None or radar_extract is None:
             print("[pad] --defense-controller unavailable (import failed) -> off", flush=True)
@@ -274,12 +282,19 @@ def main() -> int:
                 if _v is not None:
                     setattr(dcfg, _f, _v)
             dc = DefenseController(dcfg)
-            press_hist = deque(maxlen=200)  # (t, frozenset(pressed)) per gated frame
             if out:
                 dc_fp = (out / "dc_log.jsonl").open("w", encoding="utf-8")
             print(f"[pad] defense-controller ON dist_switch={dcfg.dist_switch} "
                   f"cooldown={dcfg.cooldown_s}s stuck_silent={dcfg.stuck_silent_s}s "
                   f"stuck_dist={dcfg.stuck_dist} max/min={dcfg.max_switch_per_min}", flush=True)
+
+    # Functional core (FC-P0): the whole probs+radar+clock -> pad-command decision.
+    # Pure — no I/O — so agent/golden_replay.py can replay recorded runs through
+    # the identical code path offline. This shell keeps capture/model/pad/files.
+    core = PlayCore(CoreConfig(
+        thresh=thresh, button_threshold=args.button_threshold,
+        stick_threshold=args.stick_threshold, stick_ema=args.stick_ema,
+        btn_min_hold=args.btn_min_hold), dc=dc)
 
     t0 = time.perf_counter()
     paused_fg = False
@@ -288,10 +303,8 @@ def main() -> int:
     hud_next = 0.0
     lat: list[float] = []
     stats = {"buttons": 0, "stick_on": 0, "pitch": 0, "skipped": 0, "cap_invalid": 0, "held": 0}
-    # Smoothing/commitment state: EMA'd stick values and per-button remaining hold frames.
-    # Both reset whenever input is paused so a stale direction cannot carry across a break.
-    ema_lx = ema_ly = 0.0
-    hold: dict[str, int] = {}
+    # Smoothing/commitment state (stick EMA + per-button hold) lives inside the
+    # core and is reset via core.reset() whenever input pauses.
     stop_file = (out / ".stop") if out else None
     if stop_file is not None and stop_file.exists():  # stale request left over from a reused record dir
         stop_file.unlink()
@@ -305,8 +318,7 @@ def main() -> int:
                 if not paused_fg:
                     print("[pad] unfocused -> input paused (bring the game window to the front)", flush=True)
                     paused_fg = True
-                ema_lx = ema_ly = 0.0
-                hold.clear()
+                core.reset()
                 pad.reset()
                 if not args.dry_run:
                     pad.update()
@@ -325,8 +337,7 @@ def main() -> int:
                 g_usable, _g_info = guard.poll()
                 if not g_usable:
                     stats["cap_invalid"] += 1
-                    ema_lx = ema_ly = 0.0
-                    hold.clear()
+                    core.reset()
                     pad.reset()
                     if not args.dry_run:
                         pad.update()
@@ -353,8 +364,7 @@ def main() -> int:
                 skipper.maybe_advance(frame, pad, quiet=True)
             if not on_pitch and not args.allow_non_pitch:
                 stats["skipped"] += 1
-                ema_lx = ema_ly = 0.0
-                hold.clear()
+                core.reset()
                 pad.reset()
                 if not args.dry_run:
                     pad.update()
@@ -374,51 +384,21 @@ def main() -> int:
             probs = torch.sigmoid(logits)[0].float().cpu().numpy()
             ax = axes[0].float().cpu().numpy()
 
-            # Buttons: independent per-frame BCE cannot express "hold for ~150 ms", so a fired
-            # button keeps its slot for --btn-min-hold frames (held = kept only by the hold rule).
-            raw_on = {name: probs[i] > thresh.get(name, args.button_threshold)
-                      for i, name in ACTIVE_IDS}
-            held = []
-            for name, on in raw_on.items():
-                if on:
-                    hold[name] = args.btn_min_hold - 1
-                elif hold.get(name, 0) > 0:
-                    hold[name] -= 1
-                    held.append(name)
-                    raw_on[name] = True
-            pressed = [n for n in raw_on if raw_on[n] and n not in ("LEFT_TRIGGER", "RIGHT_TRIGGER")]
-            lt = 255 if raw_on.get("LEFT_TRIGGER") else 0
-            rt = 255 if raw_on.get("RIGHT_TRIGGER") else 0
-
             lx_raw, ly_raw = float(ax[0]), float(ax[1])
-            if args.stick_ema > 0:
-                ema_lx = args.stick_ema * ema_lx + (1.0 - args.stick_ema) * lx_raw
-                ema_ly = args.stick_ema * ema_ly + (1.0 - args.stick_ema) * ly_raw
-            else:
-                ema_lx, ema_ly = lx_raw, ly_raw
-            lx, ly = ema_lx, ema_ly
-            if abs(lx) < args.stick_threshold:
-                lx = 0.0
-            if abs(ly) < args.stick_threshold:
-                ly = 0.0
-
             # Radar extract runs here (not further down) when the defense overlay needs it;
             # the radar.jsonl writer below reuses rr so the crop is only processed once.
             rr = None
             if radar_extract is not None and (radar_fp is not None or dc is not None):
                 rr = radar_extract(frame)
-            if dc is not None:
-                now_dc = time.perf_counter() - t0
-                press_hist.append((now_dc, frozenset(pressed)))
-                dec = dc.decide(rr["blobs"] if (rr and rr.get("ok")) else [], press_hist,
-                                now_dc, True,
-                                ball=(rr.get("ball") if (rr and rr.get("ok")) else None))
-                if dec["action"] == "switch" and "LEFT_SHOULDER" not in pressed:
-                    pressed.append("LEFT_SHOULDER")
-                    hold["LEFT_SHOULDER"] = args.btn_min_hold - 1
-                if dc_fp is not None:
-                    dc_fp.write(json.dumps({"i": frames + 1, "t": round(now_dc, 3), **dec}) + "\n")
-                    dc_fp.flush()
+            # Functional core: thresholds -> min-hold -> stick EMA/deadzone -> DC overlay.
+            # Same decision the old inline block made; pure so golden_replay can drive it.
+            now_dc = time.perf_counter() - t0
+            cmd = core.step(probs, lx_raw, ly_raw, now_dc, radar_state=rr)
+            pressed, held = cmd.buttons, cmd.held
+            lt, rt, lx, ly = cmd.lt, cmd.rt, cmd.lx, cmd.ly
+            if dc_fp is not None:
+                dc_fp.write(json.dumps({"i": frames + 1, "t": round(now_dc, 3), **cmd.dc}) + "\n")
+                dc_fp.flush()
 
             if not args.dry_run:
                 pad.reset()

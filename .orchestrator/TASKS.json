@@ -144,11 +144,13 @@
    "id": "T-110",
    "title": "Temporal GRU-BC baseline (candidate OFFLINE)",
    "priority": "P0",
-   "status": "in_progress",
+   "status": "done",
    "assignee": "devin",
    "spec": "docs/gpt_consult_full_model_20261102.md + card _prompts/T-110.md — GRU-128x2 win32 (+16 ablation), BCEWithLogits+SmoothL1 (1.0/0.5), no-op weight 0.35, seeds 42/123/2026, patience 5 max 50, bench vs per-frame BC same protocol; release criteria button_acc>=0.94 macro-F1>=0.75 stick MAE<=0.15; hold-once holdout; switch gate 50 human events; set-piece >=90%/20 per type; promotion via Sếp.",
    "created_by": "hermes (Sếp proposal)",
-   "dispatch_note": "Dispatched proc_a592fc9a619e worktree task/T-110 (card _prompts/T-110.md) — GRU-BC campaign + compare_bench per GPT full-model verdict."
+   "dispatch_note": "Dispatched proc_a592fc9a619e worktree task/T-110 (card _prompts/T-110.md) — GRU-BC campaign + compare_bench per GPT full-model verdict.",
+   "summary": "Merged 484a972 (1eac23e main): train_gru (GRU-128x2 win32/+16, no-op weight 0.35, BCE+SmoothL1 1.0/0.5, seeds 42/123/2026, AMP patience 5 max 50, cache reuse, feature_cache read-only; holdout session2 locked in trainer+bench; gap_split >=90s) + compare_bench (identical protocol sha-pinned bench_report.json) + agent_report runbook. 383 tests OK (+56). GPU/real-data run NOT executed (by design — post-merge Hermes ops).",
+   "result": "484a972 -> merge 1eac23e; HOLD: GPU training paused per Sếp directive (data collection first)"
   },
   {
    "id": "T-113",

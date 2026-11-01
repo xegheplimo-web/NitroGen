@@ -45,3 +45,4 @@ __pycache__/
 # keep device-specific local configs out
 devin-credentials*
 *.local.toml
+data/

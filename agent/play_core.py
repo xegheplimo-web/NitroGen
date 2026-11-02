@@ -75,6 +75,7 @@ class PadCommand:
     lx: float              # smoothed + deadzoned stick, [-1, 1]
     ly: float
     dc: dict | None        # DefenseController.decide() result, or None when off
+    overlay: dict | None = None  # RuleOverlay arbitration row (T-122), or None
 
 
 class PlayCore:
@@ -82,16 +83,18 @@ class PlayCore:
     per-button min-hold countdown, the stick EMA, the DC press history. reset()
     clears the two that the pause branches cleared in main() (hold + EMA)."""
 
-    def __init__(self, cfg: CoreConfig | None = None, dc=None):
+    def __init__(self, cfg: CoreConfig | None = None, dc=None, overlay=None):
         self.cfg = cfg or CoreConfig()
         self.dc = dc
+        self.overlay = overlay
         self.hold: dict[str, int] = {}
         self.ema_lx = self.ema_ly = 0.0
-        # Press history exists only when the DC does (same as the live loop):
+        # Press history exists only when a rule layer does (same as the live loop):
         # (now_s, frozenset(pressed)) appended BEFORE each decide, so the
         # controller sees the policy stream without its own pending append.
         self.press_hist: deque | None = (
-            deque(maxlen=self.cfg.press_hist_maxlen) if dc is not None else None)
+            deque(maxlen=self.cfg.press_hist_maxlen)
+            if (dc is not None or overlay is not None) else None)
 
     def reset(self) -> None:
         """Drop smoothing/commitment state so a stale direction cannot carry
@@ -100,7 +103,8 @@ class PlayCore:
         self.hold.clear()
 
     def step(self, probs, lx_raw: float, ly_raw: float, now_s: float,
-             radar_state: dict | None = None) -> PadCommand:
+             radar_state: dict | None = None,
+             radar_age_ms: float | None = None) -> PadCommand:
         """One gated frame: model outputs + radar + clock -> pad command."""
         thresh = self.cfg.thresh
         raw_on = {name: probs[i] > thresh.get(name, self.cfg.button_threshold)
@@ -139,4 +143,23 @@ class PlayCore:
                 pressed.append(SWITCH_BUTTON)
                 self.hold[SWITCH_BUTTON] = self.cfg.btn_min_hold - 1
 
-        return PadCommand(pressed, held, lt, rt, lx, ly, dec)
+        odec = None
+        if self.overlay is not None:
+            # T-122 arbiter: the overlay sees the same pre-append press stream
+            # the DC did; when it wins the tick it REPLACES the command (one
+            # source actuates per tick — no merge) and the history entry is
+            # rewritten to what actually reached the pad.
+            if self.dc is None:
+                self.press_hist.append((now_s, frozenset(pressed)))
+            odec = self.overlay.step(now_s, bc_buttons=pressed, bc_held=held,
+                                     radar_state=radar_state,
+                                     radar_age_ms=radar_age_ms,
+                                     press_history=self.press_hist)
+            if odec["applied"]:
+                pressed = list(odec["buttons"])
+                held, lt, rt, lx, ly = [], 0, 0, 0.0, 0.0
+                for _b in pressed:
+                    self.hold[_b] = self.cfg.btn_min_hold - 1
+                self.press_hist[-1] = (now_s, frozenset(pressed))
+
+        return PadCommand(pressed, held, lt, rt, lx, ly, dec, odec)

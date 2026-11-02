@@ -70,7 +70,10 @@ def load_record(path) -> Record:
     return Record(path=path, meta=meta,
                   episode=load_jsonl(path / "episode.jsonl"),
                   probs=load_jsonl(path / "probs.jsonl"),
-                  radar=load_jsonl(path / "radar.jsonl"),
+                  # T-122: radar.jsonl also carries per-tick overlay arbitration
+                  # rows ({type:"overlay", src,...}) — keep only radar frames
+                  # ("ok" rows) so zip-alignment with episode/dc_log is kept.
+                  radar=[r for r in load_jsonl(path / "radar.jsonl") if "ok" in r],
                   dc_log=load_jsonl(path / "dc_log.jsonl"),
                   phases=load_jsonl(path / "phases" / "phase_log.jsonl"))
 

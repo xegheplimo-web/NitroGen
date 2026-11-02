@@ -22,7 +22,8 @@ from agent import train_gru as tg  # noqa: E402
 
 
 def _write_cache(path: Path, n: int, *, emb_dim=8, radar_dim=4, buttons=None,
-                 axes=None, t=None, sid="sess") -> Path:
+                 axes=None, t=None, sid="sess", observed_mask=None,
+                 confidence=None, source_id=None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.RandomState(0)
     meta = {"schema_version": 1, "kind": "feature_cache", "session_id": sid,
@@ -45,6 +46,12 @@ def _write_cache(path: Path, n: int, *, emb_dim=8, radar_dim=4, buttons=None,
             "files": np.asarray([f"frames/{k:06d}.jpg" for k in range(n)])}
     if emb_dim:
         arrs["emb"] = rng.rand(n, emb_dim).astype(np.float32)
+    if observed_mask is not None:
+        arrs["observed_mask"] = np.asarray(observed_mask)
+    if confidence is not None:
+        arrs["confidence"] = np.asarray(confidence, np.float32)
+    if source_id is not None:
+        arrs["source_id"] = np.asarray(source_id)
     np.savez_compressed(path, **arrs)
     return path
 
@@ -136,38 +143,144 @@ class TestWeighting(unittest.TestCase):
         self.assertEqual(sorted(idx1), [0, 1, 2, 3, 4])
 
     def test_oversample_cap(self):
-        # factor>2 is still capped at one extra copy (spec: "tối đa 2x")
+        # GPT item 8 (padlab consult): cap is 3x total appearances
         rare_flags = np.array([True, False])
         idx = tg.oversampled_indices(2, rare_flags, factor=3.0)
-        self.assertEqual(sorted(idx), [0, 0, 1])
+        self.assertEqual(sorted(idx), [0, 0, 0, 1])
+
+    def test_oversample_never_exceeds_3x(self):
+        rare_flags = np.array([True, False])
+        idx = tg.oversampled_indices(2, rare_flags, factor=99.0)
+        self.assertEqual(sorted(idx), [0, 0, 0, 1])
+        self.assertEqual(tg.OVERSAMPLE, 3.0)
 
 
-class TestWeightedLoss(unittest.TestCase):
-    def test_weight_shapes_and_value(self):
+class TestMaskedLoss(unittest.TestCase):
+    def test_mask_all_false_dim_contributes_zero(self):
         import torch
-        logits = torch.tensor([[0.0] * 21])
+        logits = torch.tensor([[2.0] * 21])
         b = torch.zeros((1, 21))
         pred = torch.zeros((1, 2))
-        a = torch.zeros((1, 2))
-        w = torch.tensor([0.35])
-        bce = torch.nn.BCEWithLogitsLoss(reduction="none")
-        sl1 = torch.nn.SmoothL1Loss(reduction="none")
-        got = tg.weighted_loss(logits, pred, b, a, w)
-        # per-element BCE at logits 0 = ln2; mean over 21 -> ln2 * w
-        exp = (bce(logits, b) * w[:, None]).mean() \
-            + 0.5 * (sl1(pred, a) * w[:, None]).mean()
-        self.assertAlmostEqual(got.item(), exp.item(), places=6)
+        a = torch.ones((1, 4))
+        wb = torch.zeros((1, 21))
+        wa = torch.zeros((1, 4))
+        loss = tg.masked_weighted_loss(logits, pred, b, a, wb, wa)
+        self.assertAlmostEqual(loss.item(), 0.0, places=6)
 
-    def test_zero_weight_rows_dont_move_loss(self):
+    def test_only_observed_dims_count(self):
+        import math
         import torch
-        logits = torch.tensor([[2.0] * 21, [0.0] * 21])
+        logits = torch.tensor([[0.0] + [5.0] * 20])
+        b = torch.zeros((1, 21))
+        pred = torch.zeros((1, 2))
+        a = torch.zeros((1, 4))
+        wb = torch.zeros((1, 21)); wb[0, 0] = 1.0
+        wa = torch.zeros((1, 4))
+        loss = tg.masked_weighted_loss(logits, pred, b, a, wb, wa)
+        # only dim0 observed: BCE(0->0) = ln2; the 5.0 logits are inert
+        self.assertAlmostEqual(loss.item(), math.log(2), places=5)
+
+    def test_stick_masked_smoothl1(self):
+        import torch
+        logits = torch.zeros((1, 21))
+        b = torch.zeros((1, 21))
+        pred = torch.tensor([[0.0, 0.0]])
+        a = torch.tensor([[1.0, -1.0, 9.0, 9.0]])
+        wb = torch.zeros((1, 21))
+        wa = torch.zeros((1, 4)); wa[0, 0] = 1.0     # only lx observed
+        loss = tg.masked_weighted_loss(logits, pred, b, a, wb, wa)
+        # SmoothL1(0->1) = 0.5 * L_STICK; ly/lt/rt masked out entirely
+        self.assertAlmostEqual(loss.item(), 0.5 * tg.L_STICK, places=5)
+        wa_all = torch.ones((1, 4))
+        loss2 = tg.masked_weighted_loss(logits, pred, b, a, wb, wa_all)
+        # lx+ly observed (pred 0 vs +-1): sl1 = 0.5 each over 2 dims;
+        # lt/rt are NOT model outputs -> their weight columns are inert
+        self.assertAlmostEqual(loss2.item(), 0.5 * tg.L_STICK, places=5)
+
+    def test_confidence_scales_loss(self):
+        import math
+        import torch
+        logits = torch.zeros((2, 21))
+        b = torch.ones((2, 21))
+        pred = torch.zeros((2, 2))
+        a = torch.zeros((2, 4))
+        wb = torch.zeros((2, 21))
+        wb[0, 0] = 1.0            # row0 conf 1.0, err = ln2
+        wb[1, 0] = 0.5            # row1 conf 0.5, err = ln2 (same err)
+        wa = torch.zeros((2, 4))
+        loss = tg.masked_weighted_loss(logits, pred, b, a, wb, wa)
+        self.assertAlmostEqual(loss.item(), math.log(2), places=5)
+        # asymmetric errors: row1 err = softplus(-2)
+        logits[1, 0] = 2.0
+        e0, e1 = math.log(2), math.log1p(math.exp(-2))
+        exp = (1.0 * e0 + 0.5 * e1) / 1.5
+        loss2 = tg.masked_weighted_loss(logits, pred, b, a, wb, wa)
+        self.assertAlmostEqual(loss2.item(), exp, places=5)
+        unweighted = (e0 + e1) / 2
+        self.assertNotAlmostEqual(loss2.item(), unweighted, places=4)
+
+    def test_weighted_normalized_batch_mixed_sources(self):
+        import math
+        import torch
+        # human row (w_src 1.0) + overlay row (w_src 0.8): the denominator
+        # must normalize by sum(m*c*w) not by element count.
+        logits = torch.zeros((2, 21))
         b = torch.zeros((2, 21))
         pred = torch.zeros((2, 2))
-        a = torch.ones((2, 2))
-        w = torch.tensor([0.0, 1.0])
-        got = tg.weighted_loss(logits, pred, b, a, w)
-        # row0 contributes 0 -> total = row1 terms / 2
-        self.assertGreater(got.item(), 0.0)
+        a = torch.zeros((2, 4))
+        wb = torch.zeros((2, 21))
+        wb[0, :] = 1.0                                # human row all dims
+        wb[1, :] = 0.8                                # overlay row all dims
+        logits[0, 0] = 1.0                            # err e0 on dim0
+        logits[1, 1] = -2.0                           # err e1 on dim1
+        wa = torch.zeros((2, 4))
+        bce = torch.nn.functional.binary_cross_entropy_with_logits
+        e0 = bce(torch.tensor(1.0), torch.tensor(0.0)).item()
+        e1 = bce(torch.tensor(-2.0), torch.tensor(0.0)).item()
+        ln2 = math.log(2)
+        exp = ((21.0 - 1) * ln2 + e0 + 0.8 * ((21.0 - 1) * ln2 + e1)) \
+            / (21.0 + 0.8 * 21.0)
+        loss = tg.masked_weighted_loss(logits, pred, b, a, wb, wa)
+        self.assertAlmostEqual(loss.item(), exp, places=5)
+        naive = ((21.0 - 2) * ln2 + e0 + e1) / 42.0
+        self.assertNotAlmostEqual(loss.item(), naive, places=4)
+
+
+class TestRowWeights(unittest.TestCase):
+    def test_noop_only_when_fully_observed(self):
+        b = np.zeros((3, 21), np.float32)
+        b[2, 5] = 1.0
+        mb = np.ones((3, 21), np.bool_)
+        mb[1, 0] = False                     # partially observed -> not noop
+        w_row, noop = tg.row_sample_weights(b, mb, np.ones(3), 0.35)
+        np.testing.assert_array_equal(noop, [True, False, False])
+        np.testing.assert_allclose(w_row, [0.35, 1.0, 1.0])
+
+    def test_element_weights_combine(self):
+        sw = tg.dc.load_source_weights()
+        sw["buttons"]["SOUTH"] = 2.0
+        mb = np.ones((2, 21), np.bool_)
+        cb = np.ones((2, 21), np.float32); cb[1] = 0.5
+        ma = np.ones((2, 4), np.bool_); ma[0, 2:] = False
+        ca = np.ones((2, 4), np.float32)
+        w_row = np.array([1.0, 0.8], np.float32)
+        eb, ea = tg.element_weights(mb, cb, ma, ca, w_row, sw)
+        j = tg.dc.OUTPUT_DIMS.index("SOUTH")
+        self.assertAlmostEqual(eb[0, j], 2.0)
+        self.assertAlmostEqual(eb[1, j], 2.0 * 0.5 * 0.8)
+        self.assertAlmostEqual(eb[0, 0], 1.0)
+        self.assertAlmostEqual(ea[0, 0], 1.0)
+        self.assertAlmostEqual(ea[0, 2], 0.0)         # lt masked
+        self.assertAlmostEqual(ea[1, 0], 0.8)
+
+    def test_rare_set_uses_masked_train_rate(self):
+        mb = np.zeros((100, 21), np.bool_)
+        mb[:5, 0] = True                         # button observed 5 frames
+        b = np.zeros((100, 21), np.float32)
+        b[:5, 0] = 1.0                           # ...and pressed on all 5
+        # unmasked rate 5/100 = 5% < 10% -> rare; masked rate 5/5 -> not
+        self.assertEqual(tg.rare_button_set(b, 0.10), {0})
+        self.assertEqual(tg.rare_button_set(b, 0.10, btn_mask=mb), set())
 
 
 class TestFeatures(unittest.TestCase):
@@ -433,6 +546,68 @@ class TestTrainEndToEnd(unittest.TestCase):
             used = {r["session_id"] for r in meta["split"]["eval_rows"]}
             used |= {r["session_id"] for r in meta["split"]["train_rows"]}
             self.assertNotIn("sess_hold", used)
+
+    def _masked_data(self, td: str, n_train=64, n_val=48):
+        """Two train sessions -- overlay_observed (partial button mask) and
+        an unlicensed source -- plus a plain human val session."""
+        tmp = Path(td)
+        t_tr = np.arange(n_train) * 0.08
+        bt = np.zeros((n_train, 21), np.float32)
+        rng = np.random.RandomState(3)
+        bt[:, 5] = (rng.rand(n_train) < 0.3)
+        om = np.ones((n_train, tg.dc.N_DIMS), np.bool_)
+        om[:, tg.dc.OUTPUT_DIMS.index("SOUTH")] = False      # SOUTH unobserved
+        om[:, tg.dc.OUTPUT_DIMS.index("lx")] = False         # lx unobserved
+        srcs = np.asarray(["overlay_observed"] * n_train)
+        bv = np.zeros((n_val, 21), np.float32)
+        bv[:, 5] = (np.arange(n_val) % 3 == 0)
+        sess_tr = tmp / "sess_train"; sess_tr.mkdir(parents=True)
+        sess_bl = tmp / "sess_block"; sess_bl.mkdir(parents=True)
+        sess_va = tmp / "sess_val"; sess_va.mkdir(parents=True)
+        _write_cache(tmp / "fcache" / "human" / "sess_train.npz", n_train,
+                     emb_dim=0, radar_dim=6, buttons=bt, t=t_tr,
+                     sid="sess_train", observed_mask=om,
+                     confidence=np.ones((n_train, tg.dc.N_DIMS), np.float32),
+                     source_id=srcs)
+        _write_cache(tmp / "fcache" / "human" / "sess_block.npz", n_train,
+                     emb_dim=0, radar_dim=6, buttons=bt, t=t_tr,
+                     sid="sess_block",
+                     source_id=np.asarray(["youtube_groupB"] * n_train))
+        _write_cache(tmp / "fcache" / "human" / "sess_val.npz", n_val,
+                     emb_dim=0, radar_dim=6, buttons=bv, sid="sess_val")
+        _manifest(tmp / "manifest.json", [
+            {"id": "sess_train", "dir": str(sess_tr), "split": "train",
+             "label_source": "HUMAN"},
+            {"id": "sess_block", "dir": str(sess_bl), "split": "train",
+             "label_source": "HUMAN"},
+            {"id": "sess_val", "dir": str(sess_va), "split": "val",
+             "label_source": "HUMAN"}])
+        return tmp
+
+    def test_masked_cache_end_to_end(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = self._masked_data(td)
+            meta = tg.train(_cfg(tmp), _ensure_caches=_fake_ensure)
+            self.assertEqual(meta["status"], "done")
+            contract = meta["contract"]
+            self.assertEqual(contract["version"], tg.dc.CONTRACT_VERSION)
+            st = contract["sessions"]["sess_train"]
+            self.assertEqual(st["by_source"].get("overlay_observed"), 64)
+            self.assertLess(st["observed_button_frac"], 1.0)
+            sb = contract["sessions"]["sess_block"]
+            self.assertEqual(sb["excluded"], 64)
+            # unlicensed rows produced no windows: only sess_train's 61
+            self.assertEqual(meta["data"]["excluded_rows"], 64)
+            self.assertEqual(meta["data"]["train_windows"], 61)
+            self.assertIn("weights_sha256", contract)
+
+    def test_deterministic_masked_same_seed(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._masked_data(td)
+            m1 = tg.train(_cfg(Path(td)), _ensure_caches=_fake_ensure)
+            m2 = tg.train(_cfg(Path(td)), _ensure_caches=_fake_ensure)
+            self.assertEqual(m1["best_val_loss"], m2["best_val_loss"])
+            self.assertEqual(m1["history"], m2["history"])
 
 
 if __name__ == "__main__":

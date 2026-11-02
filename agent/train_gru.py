@@ -23,21 +23,36 @@ Data layer (no duplicated loaders -- T-109 primitives are imported):
     dead zone on both sides (GPT item 2);
   * windows never cross a segment boundary: segments break on timestamp gaps
     > --max-gap-s and on kept-index discontinuities (gap-split margins);
-  * no-op frames (zero active button tokens) get loss weight --no-op-weight
-    0.35 vs 1.0 for action frames (GPT item 6); windows whose label frame
-    presses a rare button (train rate < --rare-rate) are oversampled at most
-    2x (temporal order inside each window untouched);
+  * no-op frames (zero active button tokens AND every button dim observed)
+    get loss weight --no-op-weight 0.35 vs 1.0 for action frames (GPT item 8:
+    a frame is never 'idle' just because no button was detected); windows
+    whose label frame presses a rare button (masked train rate <
+    --rare-rate, TRAIN split only) are oversampled at most 3x;
   * normalization is fit on the TRAIN rows only (NORMALIZER_VERSION raw_v1 =
     cache stores raw features) and stored inside the exported model as
     buffers, so a checkpoint is self-contained.
 
+Masked-loss contract (T-118, GPT items 4/6/7): every label row carries a
+per-output-dim observed_mask + confidence + source_id via
+agent/dataset_contract.py (25 dims = 21 buttons + lx/ly/lt/rt). The loss is
+the normalized masked form
+
+    L_button = sum_tj m*c*w_j*w_row * BCEWithLogits / (sum_tj m*c*w_j*w_row + eps)
+
+where w_j are per-button class weights and w_row = w_src * w_noop the
+sample-level weight -- all from agent/source_weights.yaml (human 1.0,
+aligned overlay 0.8, licensed handcam 0.3, anything else weight 0 =
+hard-excluded: no window is even sampled for those rows). Sticks get the
+same masked SmoothL1 on observed axes only. A dim with mask 0 contributes
+NOTHING -- it is not a zero label.
+
 Heads audit (GPT item 8): the champion head emits 21 button logits + 2 stick
-axes -- no trigger head exists, so NO trigger loss is implemented (lt/rt stay
-in labels_axes for a future head). All eight active buttons are independent
-modifiers in the recorded bindings (sprint+pass combos occur freely), so the
-button loss is per-button BCEWithLogits and no mutually-exclusive CE group is
-created. Total L = 1.0 * L_button + 0.5 * L_stick(SmoothL1), per-sample weight
-applied like the champion's.
+axes -- no trigger head exists, so the trigger term stays unwired (lt/rt
+masks are already carried by the contract for when a head lands). All
+buttons are independent modifiers (sprint+pass combos occur freely), so the
+button loss is per-button BCEWithLogits, no mutually-exclusive CE group.
+Total L = c_b * L_button + c_s * L_stick (+ c_t * L_trigger when a head
+exists), coefficients from the weights file (default 1.0 / 0.5 / 0.25).
 
 Outputs next to --out (default out/fc/bc/gru_w<W>_s<seed>.pt):
   <out>.pt        TorchScript of the best-val-epoch model (self-normalizing)
@@ -72,17 +87,21 @@ sys.path.insert(0, str(REPO / "agent"))  # agent/    -> flat import
 
 from agent import feature_cache as fc  # noqa: E402
 from agent import gap_split as gs     # noqa: E402
+from agent import dataset_contract as dc  # noqa: E402
 
 N_BUTTONS = 21          # BUTTON_ACTION_TOKENS width -- champion parity
 DEFAULT_SEED = 42
 SEEDS = (42, 123, 2026)  # GPT item 5 -- run as separate --seed invocations
 CLIP = 1.0
-NOOP_WEIGHT = 0.35      # GPT item 6
-RARE_RATE = 0.10        # a button is "rare" below this train positive rate
-OVERSAMPLE = 2.0        # GPT item 6 cap: windows may appear at most 2x
+NOOP_WEIGHT = 0.35      # GPT item 8
+RARE_RATE = 0.10        # a button is "rare" below this masked train rate
+OVERSAMPLE = 3.0        # GPT item 8 cap: windows may appear at most 3x
 MAX_GAP_S = 1.0         # recorder pauses break a segment (dt > this)
 L_BUTTON = 1.0
 L_STICK = 0.5
+L_TRIGGER = 0.25        # GPT item 7 -- wired when a trigger head exists
+EPS = 1e-8              # masked-normalize epsilon
+SOURCE_WEIGHTS = REPO / "agent" / "source_weights.yaml"
 
 
 # ---------------------------------------------------------------- manifest
@@ -106,7 +125,8 @@ def resolve_manifest_sessions(m: dict) -> dict:
             if s is None:
                 continue
             out.append({"id": sid, "dir": s.get("dir"),
-                        "label_source": s.get("label_source") or "HUMAN"})
+                        "label_source": s.get("label_source") or "HUMAN",
+                        "source_id": s.get("source_id")})
         return out
 
     return {"train": entries("train_sessions"),
@@ -137,6 +157,14 @@ def load_cache(path) -> dict:
                "path": str(p)}
         out["i"] = z["i"] if "i" in z else np.arange(len(out["t"]))
         out["emb"] = z["emb"].astype(np.float32) if "emb" in z else None
+        # T-118 contract arrays (optional -- contract falls back to label
+        # rows / human defaults when absent)
+        if "observed_mask" in z:
+            out["observed_mask"] = z["observed_mask"].astype(np.bool_)
+        if "confidence" in z:
+            out["confidence"] = z["confidence"].astype(np.float32)
+        if "source_id" in z:
+            out["source_id"] = z["source_id"]
     return out
 
 
@@ -197,30 +225,73 @@ def window_ends(segments, window: int):
     return out
 
 
-def noop_mask(labels_buttons) -> np.ndarray:
-    """GPT item 6 no-op: a frame with zero active button tokens (stick-only
-    movement still counts as no-op -- the button head's truth is 'nothing')."""
-    return ~np.asarray(labels_buttons).astype(bool).any(axis=1)
+def noop_mask(labels_buttons, btn_mask=None) -> np.ndarray:
+    """GPT item 8 no-op: zero active button tokens AND every button dim
+    observed -- a frame is never 'idle' just because no button was detected
+    (partial-mask frames are not no-op)."""
+    quiet = ~np.asarray(labels_buttons).astype(bool).any(axis=1)
+    if btn_mask is None:
+        return quiet
+    return quiet & np.asarray(btn_mask, dtype=bool).all(axis=1)
 
 
-def rare_button_set(labels_buttons, rare_rate: float = RARE_RATE) -> set:
-    """Button indices whose train positive rate is in (0, rare_rate). Absent
-    buttons are not rare -- an oversampler cannot synthesize what never ran."""
+def rare_button_set(labels_buttons, rare_rate: float = RARE_RATE,
+                    btn_mask=None) -> set:
+    """Button indices whose train positive rate is in (0, rare_rate). With
+    btn_mask the rate is positives/observed per dim (masked rate); absent
+    buttons are never rare -- an oversampler cannot synthesize what never
+    ran."""
     b = np.asarray(labels_buttons, dtype=np.float32)
-    pos = b.sum(axis=0)
-    rate = pos / max(1, len(b))
+    if btn_mask is None:
+        pos = b.sum(axis=0)
+        obs = np.full(b.shape[1], float(len(b)))
+    else:
+        m = np.asarray(btn_mask, dtype=np.float32)
+        pos = (b * m).sum(axis=0)
+        obs = m.sum(axis=0)
+    rate = pos / np.maximum(1.0, obs)
     return set(np.where((pos > 0) & (rate < rare_rate))[0].tolist())
 
 
 def oversampled_indices(n: int, rare_flags, factor: float = OVERSAMPLE):
-    """Window indices for the train pass: every window once, plus at most one
-    extra copy of rare-action windows (cap 2x total -- GPT item 6 'tối đa 2x').
-    Order is deterministic; the DataLoader's seeded shuffle mixes them."""
+    """Window indices for the train pass: every window once, plus extra
+    copies of rare-action windows up to the 3x cap (GPT item 8). Order is
+    deterministic; the DataLoader's seeded shuffle mixes them."""
     base = list(range(n))
-    copies = max(1, min(2, int(round(factor))))
+    copies = max(1, min(3, int(round(factor))))
     for k in np.where(np.asarray(rare_flags, dtype=bool))[0].tolist():
         base.extend([int(k)] * (copies - 1))
     return base
+
+
+def row_sample_weights(labels_buttons, mask_b, w_src,
+                       no_op_weight: float = NOOP_WEIGHT):
+    """Per-row sample weight w_row = w_src * w_noop. Returns (w_row,
+    noop_flags). Rows with w_src == 0 (unlicensed sources) keep weight 0:
+    they contribute nothing anywhere."""
+    b = np.asarray(labels_buttons)
+    mb = np.asarray(mask_b, dtype=bool)
+    quiet = ~b.astype(bool).any(axis=1)
+    noop = quiet & mb.all(axis=1)
+    w_row = np.asarray(w_src, dtype=np.float32) * \
+        np.where(noop, float(no_op_weight), 1.0).astype(np.float32)
+    return w_row.astype(np.float32), noop
+
+
+def element_weights(mask_b, conf_b, mask_a, conf_a, w_row, weights: dict):
+    """Full per-element loss weights m*c*w_j*w_row -> (eb (N,21), ea (N,4)).
+    w_j comes from the weights table (per-token buttons, per-dim axes);
+    ea's lt/rt columns ride for a future trigger head."""
+    wb_vec = np.asarray([weights["buttons"].get(t, 1.0)
+                         for t in dc.BUTTON_ACTION_TOKENS], np.float32)
+    wa_vec = np.asarray([weights["axes"].get(d, 1.0)
+                         for d in dc.AXES_DIMS], np.float32)
+    row = np.asarray(w_row, dtype=np.float32)[:, None]
+    eb = (np.asarray(mask_b, dtype=np.float32)
+          * np.asarray(conf_b, dtype=np.float32) * wb_vec[None] * row)
+    ea = (np.asarray(mask_a, dtype=np.float32)
+          * np.asarray(conf_a, dtype=np.float32) * wa_vec[None] * row)
+    return eb.astype(np.float32), ea.astype(np.float32)
 
 
 def fit_normalizer(feat_rows) -> tuple[np.ndarray, np.ndarray]:
@@ -248,15 +319,30 @@ def idx_to_spans(idxs) -> list[dict]:
     return spans
 
 
-def weighted_loss(logits, pred_a, b, a, w):
-    """L = 1.0*BCEWithLogits + 0.5*SmoothL1 with per-sample weight w applied
-    to both terms (champion convention). loss terms created lazily by caller;
-    this helper takes plain tensors."""
+def masked_weighted_loss(logits, pred_a, b, a, wb, wa, *, pred_tr=None,
+                         eps: float = EPS, coefs=None):
+    """GPT item 7 masked normalized loss over the last-step outputs:
+
+      L = c_b * sum(wb*BCE(logits,b)) / (sum(wb)+eps)
+        + c_s * sum(wa[:,:2]*SL1(pred_a,a[:,:2])) / (sum(wa[:,:2])+eps)
+        + c_t * sum(wa[:,2:4]*SL1(pred_tr,a[:,:4])) / (sum(wa[:,2:4])+eps)
+
+    wb/wa are the full element weights m*c*w_j*w_row from element_weights().
+    A head whose mask sums to zero contributes exactly 0 (0/eps). pred_tr is
+    only passed when a trigger head exists -- the current model has none.
+    """
     import torch
+    c_b, c_s, c_t = (coefs if coefs is not None
+                     else (L_BUTTON, L_STICK, L_TRIGGER))
     bce = torch.nn.BCEWithLogitsLoss(reduction="none")
     sl1 = torch.nn.SmoothL1Loss(reduction="none")
-    wb = w[:, None] if w.dim() == 1 else w
-    return (bce(logits, b) * wb).mean() + L_STICK * (sl1(pred_a, a) * wb).mean()
+    loss = c_b * ((bce(logits, b) * wb).sum() / (wb.sum() + eps))
+    loss = loss + c_s * ((sl1(pred_a, a[:, :2]) * wa[:, :2]).sum()
+                         / (wa[:, :2].sum() + eps))
+    if pred_tr is not None:
+        loss = loss + c_t * ((sl1(pred_tr, a[:, 2:4]) * wa[:, 2:4]).sum()
+                             / (wa[:, 2:4].sum() + eps))
+    return loss
 
 
 class EarlyStop:
@@ -369,27 +455,34 @@ def ensure_caches(sessions, cache_dir, *, reuse: bool = True,
 
 
 # --------------------------------------------------------------- train core
-def _val_eval(model, mats, segs, buttons, axes, device):
-    """Teacher-forced per-frame pass over the val segments: one forward per
-    segment (hidden starts empty at the segment start -- deployment-realistic).
-    Returns (unweighted_loss, button_acc) over ALL val rows."""
+def _val_eval(model, mats, segs, buttons, axes, mask_b, mask_a, device):
+    """Teacher-forced per-frame pass over the val segments (hidden starts
+    empty per segment -- deployment-realistic). Returns (masked_loss,
+    masked_button_acc): only observed dims count, mask-only weights (no
+    confidence/source/no-op scaling on val)."""
     import torch
     bce = torch.nn.BCEWithLogitsLoss(reduction="none")
     sl1 = torch.nn.SmoothL1Loss(reduction="none")
     model.eval()
-    loss_sum = hits = total = 0.0
+    bsum = bden = asum = aden = hits = obs = 0.0
     with torch.no_grad():
         for si, s, e in segs:
             x = torch.from_numpy(mats[si][s:e]).unsqueeze(0).to(device)
             logits, pred = model(x)
             b = torch.from_numpy(buttons[si][s:e]).unsqueeze(0).to(device)
             a = torch.from_numpy(axes[si][s:e]).unsqueeze(0).to(device)
-            loss_sum += (bce(logits, b).mean()
-                         + L_STICK * sl1(pred, a).mean()).item() * (e - s)
-            hits += int(((torch.sigmoid(logits) > 0.5).float() == b).sum().item())
-            total += b.numel()
-    n_rows = sum(e - s for _si, s, e in segs)
-    return loss_sum / max(1, n_rows), hits / max(1, total)
+            mb = torch.from_numpy(mask_b[si][s:e]).unsqueeze(0).to(device)
+            ma = torch.from_numpy(mask_a[si][s:e]).unsqueeze(0).to(device)
+            bsum += float((bce(logits, b) * mb).sum().item())
+            bden += float(mb.sum().item())
+            asum += float((sl1(pred, a[:, :, :2]) * ma[:, :, :2]).sum().item())
+            aden += float(ma[:, :, :2].sum().item())
+            hits += int((((torch.sigmoid(logits) > 0.5) == (b > 0.5))
+                         & (mb > 0.5)).sum().item())
+            obs += float((mb > 0.5).sum().item())
+    vloss = (L_BUTTON * bsum / max(EPS, bden)
+             + L_STICK * asum / max(EPS, aden))
+    return vloss, hits / max(1.0, obs)
 
 
 def _state_fingerprint(split_spec: dict) -> str:
@@ -447,15 +540,46 @@ def train(cfg, *, _ensure_caches=None) -> dict:
         layout = resolve_layout(caches[s["id"]], layout)
     if layout != cfg.features:
         print(f"[features] {cfg.features} unavailable -> {layout}")
+    # ---------------- contract: masks/conf/source per row ----------------
+    sw_path = getattr(cfg, "source_weights", None)
+    sw = dc.load_source_weights(sw_path)
+    weights_sha = (fc.sha256_file(sw_path)
+                   if sw_path and Path(sw_path).exists() else None)
+    head_coefs = (float(sw["heads"]["button"]), float(sw["heads"]["stick"]),
+                  float(sw["heads"]["trigger"]))
+
     mats, buttons, axes, ts = [], [], [], []
     sid_of = []
+    contract_stats = {}
+    mask_b_l, mask_a_l = [], []
+    eb_l, ea_l, w_row_l = [], [], []
     for s in sessions:
         c = caches[s["id"]]
         mats.append(feature_matrix(c, layout))
         buttons.append(c["labels_buttons"])
-        axes.append(c["labels_axes"][:, :2].copy())
+        ax = c["labels_axes"]
+        if ax.shape[1] < 4:                    # older 2-col caches
+            ax = np.pad(ax, ((0, 0), (0, 4 - ax.shape[1])))
+        axes.append(ax[:, :4].astype(np.float32))
         ts.append(c["t"])
         sid_of.append(s["id"])
+        ann = dc.session_label_arrays(
+            c, s.get("dir"), weights=sw,
+            ctx={"label_source": s.get("label_source"),
+                 "source_id": s.get("source_id")})
+        contract_stats[s["id"]] = ann["stats"]
+        w_row, _noop = row_sample_weights(
+            c["labels_buttons"], ann["mask_b"], ann["w_src"],
+            cfg.no_op_weight)
+        eb, ea = element_weights(ann["mask_b"], ann["conf_b"],
+                                 ann["mask_a"], ann["conf_a"], w_row, sw)
+        mask_b_l.append(ann["mask_b"])
+        mask_a_l.append(ann["mask_a"])
+        eb_l.append(eb)
+        ea_l.append(ea)
+        w_row_l.append(w_row)
+    mask_b_f = [m.astype(np.float32) for m in mask_b_l]
+    mask_a_f = [m.astype(np.float32) for m in mask_a_l]
 
     # ---------------- split ----------------
     train_keep: dict[str, list[int]] = {}
@@ -514,27 +638,41 @@ def train(cfg, *, _ensure_caches=None) -> dict:
     mean, std = fit_normalizer(tr_feat_rows)
 
     # ---------------- windows / weights ----------------
+    # Excluded rows (source weight 0) never even produce a window sample.
     samples = [(si, e) for si, s, e2 in tr_segs
-               for e in window_ends([(s, e2)], cfg.window)]
+               for e in window_ends([(s, e2)], cfg.window)
+               if w_row_l[si][e] > 0.0]
+    tr_keep_of = lambda si: train_keep[sid_of[si]]
     tr_btn_rows = np.concatenate(
-        [buttons[si][train_keep[sid_of[si]]]
-         if train_keep[sid_of[si]] is not None else buttons[si]
+        [buttons[si][tr_keep_of(si)]
+         if tr_keep_of(si) is not None else buttons[si]
          for si in range(len(sessions)) if sid_of[si] in train_keep], axis=0)
-    rare = rare_button_set(tr_btn_rows, cfg.rare_rate)
+    tr_msk_rows = np.concatenate(
+        [mask_b_l[si][tr_keep_of(si)]
+         if tr_keep_of(si) is not None else mask_b_l[si]
+         for si in range(len(sessions)) if sid_of[si] in train_keep], axis=0)
+    rare = rare_button_set(tr_btn_rows, cfg.rare_rate, btn_mask=tr_msk_rows)
     rare_cols = np.array(sorted(rare), dtype=np.int64)
     flags = np.array([bool(len(rare_cols))
-                    and bool((buttons[si][e][rare_cols] > 0).any())
+                    and bool(((buttons[si][e][rare_cols] > 0)
+                              & mask_b_l[si][e][rare_cols]).any())
                     for si, e in samples])
-    weights = [np.where(noop_mask(buttons[si]), cfg.no_op_weight, 1.0)
-               .astype(np.float32) for si in range(len(sessions))]
     order = oversampled_indices(len(samples), flags, cfg.oversample)
     n_rare_w = int(flags.sum())
+    n_excl = int(sum(st["excluded"] for st in contract_stats.values()))
     print(f"[data] layout={layout} F={mats[0].shape[1]} sessions={len(sessions)} "
           f"train_rows={sum(e - s for _i, s, e in tr_segs)} "
           f"val_rows={sum(e - s for _i, s, e in va_segs)}")
+    for sid in sid_of:
+        st = contract_stats[sid]
+        print(f"[contract] {sid:<36s} mode={st['mode']:<10s} "
+              f"src={st['by_source']} excluded={st['excluded']} "
+              f"defaulted={st['defaulted']} "
+              f"obs_b={st['observed_button_frac']:.3f} "
+              f"obs_a={st['observed_axis_frac']:.3f}")
     print(f"[data] windows={len(samples)} oversampled={len(order)} "
           f"rare_windows={n_rare_w} rare_buttons={sorted(rare)} "
-          f"noop_w={cfg.no_op_weight}")
+          f"noop_w={cfg.no_op_weight} excluded_rows={n_excl}")
 
     device = (cfg.device if cfg.device != "auto"
               else ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -545,7 +683,8 @@ def train(cfg, *, _ensure_caches=None) -> dict:
 
     class WindowDS(torch.utils.data.Dataset):
         """One sample = a full window [e-window+1, e] of features + the label
-        at e + that row's loss weight. order carries oversampling duplicates."""
+        at e + that row's per-element loss weights (m*c*w_j*w_row). order
+        carries oversampling duplicates."""
         def __init__(self, order):
             self.order = np.asarray(order, dtype=np.int64)
 
@@ -558,7 +697,8 @@ def train(cfg, *, _ensure_caches=None) -> dict:
                 np.ascontiguousarray(mats[si][e - cfg.window + 1:e + 1]))
             return (x, torch.from_numpy(buttons[si][e]),
                     torch.from_numpy(axes[si][e]),
-                    torch.tensor(float(weights[si][e])))
+                    torch.from_numpy(eb_l[si][e]),
+                    torch.from_numpy(ea_l[si][e]))
 
     loader = DataLoader(WindowDS(order), batch_size=cfg.batch,
                         shuffle=True, num_workers=cfg.workers,
@@ -603,12 +743,13 @@ def train(cfg, *, _ensure_caches=None) -> dict:
         model.train()
         t0 = time.time()
         run = 0.0
-        for x, b, a, w in loader:
-            x, b, a, w = (x.to(device), b.to(device), a.to(device),
-                          w.to(device))
+        for x, b, a, wb, wa in loader:
+            x, b, a, wb, wa = (x.to(device), b.to(device), a.to(device),
+                               wb.to(device), wa.to(device))
             with torch.autocast("cuda", enabled=amp):
                 logits, pred = model(x)
-                loss = weighted_loss(logits[:, -1], pred[:, -1], b, a, w)
+                loss = masked_weighted_loss(logits[:, -1], pred[:, -1],
+                                            b, a, wb, wa, coefs=head_coefs)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -617,7 +758,8 @@ def train(cfg, *, _ensure_caches=None) -> dict:
             scaler.update()
             sched.step()
             run += loss.item()
-        vloss, vacc = _val_eval(model, mats, va_segs, buttons, axes, device)
+        vloss, vacc = _val_eval(model, mats, va_segs, buttons, axes,
+                                mask_b_f, mask_a_f, device)
         row = {"epoch": ep + 1,
                "train_loss": round(run / max(1, len(loader)), 4),
                "val_loss": round(vloss, 4), "val_button_acc": round(vacc, 4),
@@ -662,11 +804,21 @@ def train(cfg, *, _ensure_caches=None) -> dict:
             "encoder": cfg.encoder,
             "split": split_spec,
             "split_fingerprint": cfg_fp["split_fp"],
+            "contract": {"version": dc.CONTRACT_VERSION,
+                         "source_weights": (str(sw_path) if sw_path
+                                            else "builtin-defaults"),
+                         "weights_sha256": weights_sha,
+                         "head_coefs": {"button": head_coefs[0],
+                                        "stick": head_coefs[1],
+                                        "trigger": head_coefs[2]},
+                         "no_op_weight": cfg.no_op_weight,
+                         "sessions": contract_stats},
             "data": {"train_windows": len(samples),
                      "oversampled": len(order),
                      "rare_windows": n_rare_w,
                      "rare_buttons": sorted(rare),
                      "no_op_weight": cfg.no_op_weight,
+                     "excluded_rows": n_excl,
                      "segments": {"train": len(tr_segs), "val": len(va_segs)}},
             "history": history, "epochs_completed": epochs_done,
             "best_val_loss": round(stop.best, 4),
@@ -716,9 +868,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--clip", type=float, default=CLIP)
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED,
                     help=f"campaign seeds: {SEEDS}")
+    ap.add_argument("--source-weights", default=str(SOURCE_WEIGHTS),
+                    help="source/per-dim weight table "
+                         "(agent/source_weights.yaml)")
     ap.add_argument("--no-op-weight", type=float, default=NOOP_WEIGHT)
     ap.add_argument("--rare-rate", type=float, default=RARE_RATE)
-    ap.add_argument("--oversample", type=float, default=OVERSAMPLE)
+    ap.add_argument("--oversample", type=float, default=OVERSAMPLE,
+                    help="rare-window oversample factor, hard cap 3x")
     ap.add_argument("--amp", dest="amp", action="store_true", default=True)
     ap.add_argument("--no-amp", dest="amp", action="store_false")
     ap.add_argument("--workers", type=int, default=0,

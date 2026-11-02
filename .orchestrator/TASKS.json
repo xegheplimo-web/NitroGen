@@ -1,186 +1,204 @@
 {
- "meta": {
-  "project": "NitroGen-main",
-  "updated": "2026-11-01",
-  "milestone": "M0",
-  "worktrees_root": "E:/NitroGen-main-worktrees",
-  "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
-  "status_legend": [
-   "queued",
-   "dispatched",
-   "in_progress",
-   "verifying",
-   "done",
-   "blocked",
-   "failed"
-  ]
- },
- "tasks": [
-  {
-   "id": "T-101",
-   "title": "Independent verification of T1-r5 moving-ball gate verdict",
-   "status": "done",
-   "priority": "P0",
-   "worktree": "T-101",
-   "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
-   "prompt_file": "T-101.md",
-   "agent": "hermes-inhouse",
-   "depends_on": [],
-   "created": "2026-11-01",
-   "scope": "verify/t1r5_audit.md, verify/t1r5_audit.py, verify/t1r5_result.json",
-   "summary": "Executed via in-house fresh-context subagent (devin auth unavailable; D-42). PASS: 0 numeric discrepancy vs report.json; Fisher p=0.146 NOT significant — verdict PARTIAL stands; 6 code findings reported-not-fixed. Worktree commit 01ff687 merged to main ffbeb6c.",
-   "worktree_path": "E:/NitroGen-main-worktrees/T-101",
-   "result": "PASS (0 discrepancies; PARTIAL verdict correctly derived; p=0.146 caveat)"
+  "meta": {
+    "project": "NitroGen-main",
+    "updated": "2026-11-01",
+    "milestone": "M0",
+    "worktrees_root": "E:/NitroGen-main-worktrees",
+    "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
+    "status_legend": [
+      "queued",
+      "dispatched",
+      "in_progress",
+      "verifying",
+      "done",
+      "blocked",
+      "failed"
+    ]
   },
-  {
-   "id": "T-102",
-   "title": "FC-SKILL-LIBRARY-001 — RS control + 12 tactical behaviors + SkillExecutor timing",
-   "status": "blocked",
-   "priority": "P1",
-   "agent": "devin",
-   "depends_on": [
-    "T-101"
-   ],
-   "gate": "P0 gates per FC-SKILL-LIBRARY-001 doc (user paste 16:39, proposed targets, not measured): gamepad fidelity >=95% valid-ops->game-response; switching >=90% correct-player + chasing-loop -50%; basic passing Event F1 >=0.80. Current fidelity: T1-r5 = 16.7% -> BLOCKED.",
-   "created": "2026-11-01",
-   "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11.",
-   "block_reason": "OWNER_HOLD (Sếp giữ HOLD; GPT verdict: không dispatch cho đến khi Sếp mở HOLD)"
-  },
-  {
-   "id": "T-103",
-   "title": "FC-VIDEO-LEARNING-001 — IDM pipeline: video -> pseudo-actions -> training data",
-   "status": "blocked",
-   "priority": "P1",
-   "agent": "devin",
-   "depends_on": [
-    "T-101"
-   ],
-   "source_doc": "composer-pastes ec8e37 (2026-11-01 17:39, 8005 chars, read full)",
-   "created": "2026-11-01",
-   "progress_2026-11-01_late": "V1 recon DONE (D-41): FCO26_001/002/008 verified, no gamepad overlay -> IDM route. S2: kit analyze_local_video.py patched to GPT-6-Pro-approved 3-state rights model; provenance-only pass complete on all 3 MP4 (out/video/fifa_v1/provenance/); decode BLOCKED pending operator-verified rights. Per D-43 verdict: NO MP4 analysis/training until Sếp records licensed_to_analyze + license evidence; playbook notes (manual) are separate from ML datasets.",
-   "summary": "Video learning engine per user directive. Video lacks button labels -> train IDM on repo human-demo gamepad JSONL (after sync audit); run IDM on external video -> pseudo_actions + confidence, UNKNOWN for low-conf; fine-tune with weighted expert + filtered pseudo; no future leakage (IDM sees before/after, policy sees only past). 3 video types: A=pro matches (Opponent Intelligence G1-G4), B=overlay-labeled (behavioral cloning), C=self-recorded with gamepad JSONL (trains IDM). Do NOT reuse VPT Minecraft model; FC-specific IDM. Only owned/licensed video. Doc rule: run PARALLEL with switching fixes but ONLY analysis/playbook/candidate-dataset first; no auto-train from arbitrary downloads; no champion replacement without approval.",
-   "gates": {
-    "V1": "Import MP4 + provenance + FPS/timestamp normalization: 100% clips provenance + valid sync",
-    "V2": "Detect radar, ball, players, phase, events: Event F1 >=0.80 on hand-labeled set",
-    "V3": "Train IDM from expert video + action: Event F1 >=0.80; switching checked separately",
-    "V4": "Pseudo-labels from external video: Precision >=0.95 for accepted labels",
-    "V5": "Tactical playbook: situations + confidence + video source + retrievable",
-    "V6": "Fine-tune + gameplay A/B: no regression; >=10 matches; pitch_pass >=0.60"
-   },
-   "block_reason": "RIGHTS_UNVERIFIED (decode giữ BLOCKED theo Sếp ruling/law); provenance 3/3 vẫn OK; resume_requires=OWNER_RIGHTS_RULING"
-  },
-  {
-   "id": "T-104",
-   "title": "T1-r6 — L3 diagnosis: 2×2 factorial (gate-recheck × hold) + full temporal instrumentation",
-   "status": "in_progress",
-   "priority": "P0",
-   "agent": "devin",
-   "depends_on": [],
-   "created": "2026-11-01",
-   "prompt_file": "_prompts/ (see T1-r6 design in D-43 + verify/t1r5_audit.md findings)",
-   "summary": "Per GPT-6-Pro consult (D-43): rank (b) hold/window-timing > (a) stale-gate > (c) jump-threshold. Implement in agent/actuator_test.py: 2x2 factorial arm assignment {gate: current vs recheck-at-t_keydown} x {hold: 200ms vs 400ms}, 10 press trials/arm + 5 control; observe 1.0s after keydown for ALL arms; add y-motion to ball-moving proxy (treat bx-flat but by-moving as moving, matching audit finding #2); extend post-press pump before PNG capture (audit finding #6: 17% non-evaluable); log timings t_decide/t_gate/t_keydown/t_keyup/t_frame_capture/t_response_first and fields bx/by/vx/vy/speed/zone/conf, gate_at_decide/gate_at_keydown/gate_changed/hold_ms, jump_max/jump_time_ms/switch_detected/switch_latency_ms/actor_before/actor_after/track_conf. Keep D-37 fail-closed gate + window_median min_n=3. NO threshold lowering (per GPT: weakest hypothesis). Update unittest for new fields. Live run requires FC Online foreground; 25 min budget.",
-   "blocked_reason": "devin-auth: lane coding requires Devin CLI authenticated; user must run `devin.exe auth login`.",
-   "progress_note": " | 2026-11-01 21:5x: v2 (13 rec) + v3 (11 rec) both aborted FAIL_L3 on match supply (radar-lost); v2 renamed _ABORTED_PROTOCOL_INVALID (protocol bug 2-actuator concurrent, GPT-approved replacement run); Sếp live obs: LB switch HAPPENS but slow -> jump_max metric blind; fresh-45 pending tracker."
-  },
-  {
-   "id": "T-106",
-   "title": "Slow-switch tracker (diagnostic; jump_thresh untouched)",
-   "priority": "P0",
-   "status": "done",
-   "assignee": "devin",
-   "spec": "ring buffer +-3.5s quanh keydown; net/cumulative displacement, marker_id_change, first_change_latency_ms, post_stability_ms; records.jsonl +tracker fields; censoring rules per GPT spec docs/gpt_consult_arch_20261101.md; >=10 new unit tests (138->148+)",
-   "created_by": "hermes (autonomous per Sếp 2026-11-01)",
-   "card": "E:/NitroGen-main-worktrees/_prompts/T-106.md",
-   "summary": "Merged a37f84b: slow-switch tracker (ring buffer ±3.5s, net/cumulative displacement, marker_id_change, first_change_latency, post_stability, censoring matrix); 152 unittest OK (138+14); JUMP_THRESH/gates untouched; Devin self-verified + Hermes re-verified.",
-   "result": "cb6573e (worktree) -> merge a37f84b on main"
-  },
-  {
-   "id": "T-105",
-   "title": "Matchmaker FSM safe (match supply власний)",
-   "priority": "P0",
-   "status": "done",
-   "assignee": "devin",
-   "blocked_reason": "START-dependent transitions require Sếp approval (OWNER_APPROVAL_REQUIRED per GPT spec); dispatch after T-106 lands + Sếp decision on START lane",
-   "spec": "FSM MENU->MATCH_SETUP->MATCHMAKING->LOADING->IN_MATCH->MATCH_END->RECOVERY; hysteresis+allowlist+fail-closed; single controller owner preflight",
-   "card": "pending",
-   "summary": "Merged 1d2af47: matchmaker_fsm.py 7-state (MENU→…→RECOVERY), B allowlist per match-context, fail-closed PARKED (0 disallowed presses), hysteresis, watchdog ≤3, clock fix + counter reset fix; 175 unittest OK (+23).",
-   "result": "999083d (worktree) -> merge 1d2af47 on main"
-  },
-  {
-   "id": "T-107",
-   "title": "Episode Metrics & Round Evaluator (G1/G2 pipeline)",
-   "priority": "P0",
-   "status": "done",
-   "assignee": "devin",
-   "spec": "Per GPT consult docs/gpt_consult_upgrade_loop_20261101.md: mỗi round -> seal episode.jsonl -> parse (match_availability, score_differential, possession_share khi khả thi, defensive_recovery, switch_success_proxy, switch_latency_p50, radar_coverage, stuck_action_ratio, hold-duration histogram) -> G1 data health -> G2 only-IN_MATCH. NO train, NO champion touch. New module only.",
-   "created_by": "hermes (autonomous per Sếp + GPT roadmap)",
-   "summary": "Merged 3279d3d: round_evaluator (G1/G2, match metrics + NOT_MEASURED, aggregate mode); 220 unittest OK (+45). KEY REAL FINDING: no round had radar.jsonl/meta.json (runner flag --radar-log missing) -> telemetry gap now closed by supervisor v4 rounds.",
-   "result": "aa8d77d -> merge 3279d3d on main"
-  },
-  {
-   "id": "T-108",
-   "title": "No-Match Auto-Park supervisor state",
-   "priority": "P0",
-   "status": "done",
-   "assignee": "devin",
-   "spec": "PARKED_NO_MATCH state: đảo tượng khi no-match rounds liên tiếp; state file + metrics (reason,last_in_match_at,last_valid_radar_at,consecutive_no_match_rounds,phase_history,phase_confidence,last_ui_cues,focus_status,pad_owner_count,last_action,recovery_attempts,episode_paths); snapshot UI + checksum lúc parking; notify Sếp 1 lần; resume khi FSM thấy IN_MATCH hợp lệ hoặc lệnh owner; không tự vượt màn cần START.",
-   "created_by": "hermes (autonomous per Sếp + GPT roadmap)",
-   "summary": "Merged 2515f8d (7fd221d main): auto_park watcher — 2 consecutive no-match rounds -> PARKED + exit 3 + single notify; overnight_fc.py integration via --no-match-auto-park (implies --radar-log segments); in-progress round not counted; missing radar.jsonl fail-closed -> no-match; --reset for owner resume; supervisor launcher untouched per card.",
-   "result": "293 tests OK (+15)"
-  },
-  {
-   "id": "T-109",
-   "title": "Clean demonstration dataset + label QA",
-   "priority": "P0",
-   "status": "done",
-   "assignee": "devin",
-   "spec": "Hybrid Football AI roadmap docs/roadmap_hybrid_football_ai_20261101.md (map từ đề xuất gốc Sếp T-107). Sau khi L3 ổn định. Segment theo trận/session (không frame ngẫu nhiên); QA nhãn; full-field observation schema (episode_id,timestamp,frame,radar state,ball,active_conf,action,hold_dur,track_q,outcome,label_src,fail_reason). Human/demo data; bot self-play KHÔNG là ground truth.",
-   "created_by": "hermes (Sếp proposal)",
-   "dispatch_note": "Dispatched Devin proc_af5c5390e495 worktree task/T-109 (card _prompts/T-109.md), base e1f5eea — per GPT training consult P0 top-1 (dataset QA + frozen manifest + feature cache; NO training).",
-   "summary": "Merged 401dbad: dataset_qa + feature_cache (human 2 session cache train+val; bot 16 rounds isolated label_source=bot_observation; holdout no cache), manifest data/manifests/train_manifest_20261102.json sha c434da7b... feature_schema_hash aa4893b9d53d64bc encoder 9557da86; leakage PASS 0 findings; 255 tests OK (+35).",
-   "result": "1fc08bd -> merge 401dbad"
-  },
-  {
-   "id": "T-110",
-   "title": "Temporal GRU-BC baseline (candidate OFFLINE)",
-   "priority": "P0",
-   "status": "done",
-   "assignee": "devin",
-   "spec": "docs/gpt_consult_full_model_20261102.md + card _prompts/T-110.md — GRU-128x2 win32 (+16 ablation), BCEWithLogits+SmoothL1 (1.0/0.5), no-op weight 0.35, seeds 42/123/2026, patience 5 max 50, bench vs per-frame BC same protocol; release criteria button_acc>=0.94 macro-F1>=0.75 stick MAE<=0.15; hold-once holdout; switch gate 50 human events; set-piece >=90%/20 per type; promotion via Sếp.",
-   "created_by": "hermes (Sếp proposal)",
-   "dispatch_note": "Dispatched proc_a592fc9a619e worktree task/T-110 (card _prompts/T-110.md) — GRU-BC campaign + compare_bench per GPT full-model verdict.",
-   "summary": "Merged 484a972 (1eac23e main): train_gru (GRU-128x2 win32/+16, no-op weight 0.35, BCE+SmoothL1 1.0/0.5, seeds 42/123/2026, AMP patience 5 max 50, cache reuse, feature_cache read-only; holdout session2 locked in trainer+bench; gap_split >=90s) + compare_bench (identical protocol sha-pinned bench_report.json) + agent_report runbook. 383 tests OK (+56). GPU/real-data run NOT executed (by design — post-merge Hermes ops).",
-   "result": "484a972 -> merge 1eac23e; HOLD: GPU training paused per Sếp directive (data collection first)"
-  },
-  {
-   "id": "T-113",
-   "title": "Smart player selection + predictive interception",
-   "priority": "P1",
-   "status": "done",
-   "assignee": "devin",
-   "spec": "Skill P0: chọn cầu thủ có xác suất cắt bóng cao nhất (predictive interception model, ball-vel 2D + time-to-intercept); xác minh switch qua T-106 tracker evidence trước khi nhận là thành công.",
-   "created_by": "hermes (Sếp proposal)",
-   "dispatch_note": "Dispatched proc_779cf4f1ae79 worktree task/T-113 (card _prompts/T-113.md) — SetPieceController FSM + phase-detect radar-augmented + AttackingPlanner + ShootingController (hold calibration); deterministic rule layer per GPT conditional GO.",
-   "summary": "Merged b508bac (fe0d563 main): SetPieceController FSM DETECT->PLAN->EXECUTE->VERIFY->COOLDOWN->IN_MATCH; phase detect >=2 signals + >=3 frames stable; camera_sweep never counts; fail-closed UNKNOWN_SET_PIECE -> OWNER_NOTIFICATION; BallPicker stateless blob pick (radar.jsonl has no ball col); corner geometry suppresses touchline (throw-in/corner cannot both radar-true); hold_ms injectable calibration, uncalibrated -> short pass + flag; hold>2s -> owner_approval_required never pressed; open flag: our-vs-their throw-in needs possession UI cue.",
-   "result": "b508bac -> merge fe0d563; 278 tests OK (+23)."
-  },
-  {
-   "id": "T-114",
-   "title": "Human correction data loop (DAgger-style)",
-   "priority": "P1",
-   "status": "todo",
-   "assignee": "devin",
-   "spec": "Sau baseline: người chơi sửa tình huống bot thất bại (data trong Open Soccer); mỗi case log reason; dùng làm DATA chứ KHÔNG RL; trước khi dùng phải qua QA T-109."
-  },
-  {
-   "id": "T-117",
-   "title": "Integrate controller-overlay dataset toolkit (staged ZIP, Windows-ported, adapted)",
-   "priority": "P0",
-   "status": "in_progress",
-   "assignee": "devin",
-   "spec": "docs/CONTROLLER_DATASET_AUDIT_PLAN.md + card _prompts/T-117.md — port 5 modules (core/pipeline/storage/quality/export_adapter) to agent/overlay_extract/, msvcrt lock replacing fcntl, button map via overlay_profile.yaml (unmapped -> staging, never coerced), resample preserves sub-frame presses, validity_mask kept, tests ported to unittest (+>=20), train-gru mask support is a SEPARATE follow-up card.",
-   "dispatch_note": "proc_a36e730d1e77 worktree task/T-117"
-  }
- ],
- "backlog": []
+  "tasks": [
+    {
+      "id": "T-101",
+      "title": "Independent verification of T1-r5 moving-ball gate verdict",
+      "status": "done",
+      "priority": "P0",
+      "worktree": "T-101",
+      "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
+      "prompt_file": "T-101.md",
+      "agent": "hermes-inhouse",
+      "depends_on": [],
+      "created": "2026-11-01",
+      "scope": "verify/t1r5_audit.md, verify/t1r5_audit.py, verify/t1r5_result.json",
+      "summary": "Executed via in-house fresh-context subagent (devin auth unavailable; D-42). PASS: 0 numeric discrepancy vs report.json; Fisher p=0.146 NOT significant — verdict PARTIAL stands; 6 code findings reported-not-fixed. Worktree commit 01ff687 merged to main ffbeb6c.",
+      "worktree_path": "E:/NitroGen-main-worktrees/T-101",
+      "result": "PASS (0 discrepancies; PARTIAL verdict correctly derived; p=0.146 caveat)"
+    },
+    {
+      "id": "T-102",
+      "title": "FC-SKILL-LIBRARY-001 — RS control + 12 tactical behaviors + SkillExecutor timing",
+      "status": "blocked",
+      "priority": "P1",
+      "agent": "devin",
+      "depends_on": [
+        "T-101"
+      ],
+      "gate": "P0 gates per FC-SKILL-LIBRARY-001 doc (user paste 16:39, proposed targets, not measured): gamepad fidelity >=95% valid-ops->game-response; switching >=90% correct-player + chasing-loop -50%; basic passing Event F1 >=0.80. Current fidelity: T1-r5 = 16.7% -> BLOCKED.",
+      "created": "2026-11-01",
+      "summary": "Integrate FC-SKILL-LIBRARY-001 directive: RS control check, 12 priority behaviors, SkillExecutor >loop-rate timing, expert timing data, in-game verification gates. BLOCKED on P0 fidelity gate per directive's own acceptance table (D-40: 16.7% << 95%). Source: user doc 01/11.",
+      "block_reason": "OWNER_HOLD (Sếp giữ HOLD; GPT verdict: không dispatch cho đến khi Sếp mở HOLD)"
+    },
+    {
+      "id": "T-103",
+      "title": "FC-VIDEO-LEARNING-001 — IDM pipeline: video -> pseudo-actions -> training data",
+      "status": "blocked",
+      "priority": "P1",
+      "agent": "devin",
+      "depends_on": [
+        "T-101"
+      ],
+      "source_doc": "composer-pastes ec8e37 (2026-11-01 17:39, 8005 chars, read full)",
+      "created": "2026-11-01",
+      "progress_2026-11-01_late": "V1 recon DONE (D-41): FCO26_001/002/008 verified, no gamepad overlay -> IDM route. S2: kit analyze_local_video.py patched to GPT-6-Pro-approved 3-state rights model; provenance-only pass complete on all 3 MP4 (out/video/fifa_v1/provenance/); decode BLOCKED pending operator-verified rights. Per D-43 verdict: NO MP4 analysis/training until Sếp records licensed_to_analyze + license evidence; playbook notes (manual) are separate from ML datasets.",
+      "summary": "Video learning engine per user directive. Video lacks button labels -> train IDM on repo human-demo gamepad JSONL (after sync audit); run IDM on external video -> pseudo_actions + confidence, UNKNOWN for low-conf; fine-tune with weighted expert + filtered pseudo; no future leakage (IDM sees before/after, policy sees only past). 3 video types: A=pro matches (Opponent Intelligence G1-G4), B=overlay-labeled (behavioral cloning), C=self-recorded with gamepad JSONL (trains IDM). Do NOT reuse VPT Minecraft model; FC-specific IDM. Only owned/licensed video. Doc rule: run PARALLEL with switching fixes but ONLY analysis/playbook/candidate-dataset first; no auto-train from arbitrary downloads; no champion replacement without approval.",
+      "gates": {
+        "V1": "Import MP4 + provenance + FPS/timestamp normalization: 100% clips provenance + valid sync",
+        "V2": "Detect radar, ball, players, phase, events: Event F1 >=0.80 on hand-labeled set",
+        "V3": "Train IDM from expert video + action: Event F1 >=0.80; switching checked separately",
+        "V4": "Pseudo-labels from external video: Precision >=0.95 for accepted labels",
+        "V5": "Tactical playbook: situations + confidence + video source + retrievable",
+        "V6": "Fine-tune + gameplay A/B: no regression; >=10 matches; pitch_pass >=0.60"
+      },
+      "block_reason": "RIGHTS_UNVERIFIED (decode giữ BLOCKED theo Sếp ruling/law); provenance 3/3 vẫn OK; resume_requires=OWNER_RIGHTS_RULING"
+    },
+    {
+      "id": "T-104",
+      "title": "T1-r6 — L3 diagnosis: 2×2 factorial (gate-recheck × hold) + full temporal instrumentation",
+      "status": "in_progress",
+      "priority": "P0",
+      "agent": "devin",
+      "depends_on": [],
+      "created": "2026-11-01",
+      "prompt_file": "_prompts/ (see T1-r6 design in D-43 + verify/t1r5_audit.md findings)",
+      "summary": "Per GPT-6-Pro consult (D-43): rank (b) hold/window-timing > (a) stale-gate > (c) jump-threshold. Implement in agent/actuator_test.py: 2x2 factorial arm assignment {gate: current vs recheck-at-t_keydown} x {hold: 200ms vs 400ms}, 10 press trials/arm + 5 control; observe 1.0s after keydown for ALL arms; add y-motion to ball-moving proxy (treat bx-flat but by-moving as moving, matching audit finding #2); extend post-press pump before PNG capture (audit finding #6: 17% non-evaluable); log timings t_decide/t_gate/t_keydown/t_keyup/t_frame_capture/t_response_first and fields bx/by/vx/vy/speed/zone/conf, gate_at_decide/gate_at_keydown/gate_changed/hold_ms, jump_max/jump_time_ms/switch_detected/switch_latency_ms/actor_before/actor_after/track_conf. Keep D-37 fail-closed gate + window_median min_n=3. NO threshold lowering (per GPT: weakest hypothesis). Update unittest for new fields. Live run requires FC Online foreground; 25 min budget.",
+      "blocked_reason": "devin-auth: lane coding requires Devin CLI authenticated; user must run `devin.exe auth login`.",
+      "progress_note": " | 2026-11-01 21:5x: v2 (13 rec) + v3 (11 rec) both aborted FAIL_L3 on match supply (radar-lost); v2 renamed _ABORTED_PROTOCOL_INVALID (protocol bug 2-actuator concurrent, GPT-approved replacement run); Sếp live obs: LB switch HAPPENS but slow -> jump_max metric blind; fresh-45 pending tracker."
+    },
+    {
+      "id": "T-106",
+      "title": "Slow-switch tracker (diagnostic; jump_thresh untouched)",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "ring buffer +-3.5s quanh keydown; net/cumulative displacement, marker_id_change, first_change_latency_ms, post_stability_ms; records.jsonl +tracker fields; censoring rules per GPT spec docs/gpt_consult_arch_20261101.md; >=10 new unit tests (138->148+)",
+      "created_by": "hermes (autonomous per Sếp 2026-11-01)",
+      "card": "E:/NitroGen-main-worktrees/_prompts/T-106.md",
+      "summary": "Merged a37f84b: slow-switch tracker (ring buffer ±3.5s, net/cumulative displacement, marker_id_change, first_change_latency, post_stability, censoring matrix); 152 unittest OK (138+14); JUMP_THRESH/gates untouched; Devin self-verified + Hermes re-verified.",
+      "result": "cb6573e (worktree) -> merge a37f84b on main"
+    },
+    {
+      "id": "T-105",
+      "title": "Matchmaker FSM safe (match supply власний)",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "blocked_reason": "START-dependent transitions require Sếp approval (OWNER_APPROVAL_REQUIRED per GPT spec); dispatch after T-106 lands + Sếp decision on START lane",
+      "spec": "FSM MENU->MATCH_SETUP->MATCHMAKING->LOADING->IN_MATCH->MATCH_END->RECOVERY; hysteresis+allowlist+fail-closed; single controller owner preflight",
+      "card": "pending",
+      "summary": "Merged 1d2af47: matchmaker_fsm.py 7-state (MENU→…→RECOVERY), B allowlist per match-context, fail-closed PARKED (0 disallowed presses), hysteresis, watchdog ≤3, clock fix + counter reset fix; 175 unittest OK (+23).",
+      "result": "999083d (worktree) -> merge 1d2af47 on main"
+    },
+    {
+      "id": "T-107",
+      "title": "Episode Metrics & Round Evaluator (G1/G2 pipeline)",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "Per GPT consult docs/gpt_consult_upgrade_loop_20261101.md: mỗi round -> seal episode.jsonl -> parse (match_availability, score_differential, possession_share khi khả thi, defensive_recovery, switch_success_proxy, switch_latency_p50, radar_coverage, stuck_action_ratio, hold-duration histogram) -> G1 data health -> G2 only-IN_MATCH. NO train, NO champion touch. New module only.",
+      "created_by": "hermes (autonomous per Sếp + GPT roadmap)",
+      "summary": "Merged 3279d3d: round_evaluator (G1/G2, match metrics + NOT_MEASURED, aggregate mode); 220 unittest OK (+45). KEY REAL FINDING: no round had radar.jsonl/meta.json (runner flag --radar-log missing) -> telemetry gap now closed by supervisor v4 rounds.",
+      "result": "aa8d77d -> merge 3279d3d on main"
+    },
+    {
+      "id": "T-108",
+      "title": "No-Match Auto-Park supervisor state",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "PARKED_NO_MATCH state: đảo tượng khi no-match rounds liên tiếp; state file + metrics (reason,last_in_match_at,last_valid_radar_at,consecutive_no_match_rounds,phase_history,phase_confidence,last_ui_cues,focus_status,pad_owner_count,last_action,recovery_attempts,episode_paths); snapshot UI + checksum lúc parking; notify Sếp 1 lần; resume khi FSM thấy IN_MATCH hợp lệ hoặc lệnh owner; không tự vượt màn cần START.",
+      "created_by": "hermes (autonomous per Sếp + GPT roadmap)",
+      "summary": "Merged 2515f8d (7fd221d main): auto_park watcher — 2 consecutive no-match rounds -> PARKED + exit 3 + single notify; overnight_fc.py integration via --no-match-auto-park (implies --radar-log segments); in-progress round not counted; missing radar.jsonl fail-closed -> no-match; --reset for owner resume; supervisor launcher untouched per card.",
+      "result": "293 tests OK (+15)"
+    },
+    {
+      "id": "T-109",
+      "title": "Clean demonstration dataset + label QA",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "Hybrid Football AI roadmap docs/roadmap_hybrid_football_ai_20261101.md (map từ đề xuất gốc Sếp T-107). Sau khi L3 ổn định. Segment theo trận/session (không frame ngẫu nhiên); QA nhãn; full-field observation schema (episode_id,timestamp,frame,radar state,ball,active_conf,action,hold_dur,track_q,outcome,label_src,fail_reason). Human/demo data; bot self-play KHÔNG là ground truth.",
+      "created_by": "hermes (Sếp proposal)",
+      "dispatch_note": "Dispatched Devin proc_af5c5390e495 worktree task/T-109 (card _prompts/T-109.md), base e1f5eea — per GPT training consult P0 top-1 (dataset QA + frozen manifest + feature cache; NO training).",
+      "summary": "Merged 401dbad: dataset_qa + feature_cache (human 2 session cache train+val; bot 16 rounds isolated label_source=bot_observation; holdout no cache), manifest data/manifests/train_manifest_20261102.json sha c434da7b... feature_schema_hash aa4893b9d53d64bc encoder 9557da86; leakage PASS 0 findings; 255 tests OK (+35).",
+      "result": "1fc08bd -> merge 401dbad"
+    },
+    {
+      "id": "T-110",
+      "title": "Temporal GRU-BC baseline (candidate OFFLINE)",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "docs/gpt_consult_full_model_20261102.md + card _prompts/T-110.md — GRU-128x2 win32 (+16 ablation), BCEWithLogits+SmoothL1 (1.0/0.5), no-op weight 0.35, seeds 42/123/2026, patience 5 max 50, bench vs per-frame BC same protocol; release criteria button_acc>=0.94 macro-F1>=0.75 stick MAE<=0.15; hold-once holdout; switch gate 50 human events; set-piece >=90%/20 per type; promotion via Sếp.",
+      "created_by": "hermes (Sếp proposal)",
+      "dispatch_note": "Dispatched proc_a592fc9a619e worktree task/T-110 (card _prompts/T-110.md) — GRU-BC campaign + compare_bench per GPT full-model verdict.",
+      "summary": "Merged 484a972 (1eac23e main): train_gru (GRU-128x2 win32/+16, no-op weight 0.35, BCE+SmoothL1 1.0/0.5, seeds 42/123/2026, AMP patience 5 max 50, cache reuse, feature_cache read-only; holdout session2 locked in trainer+bench; gap_split >=90s) + compare_bench (identical protocol sha-pinned bench_report.json) + agent_report runbook. 383 tests OK (+56). GPU/real-data run NOT executed (by design — post-merge Hermes ops).",
+      "result": "484a972 -> merge 1eac23e; HOLD: GPU training paused per Sếp directive (data collection first)"
+    },
+    {
+      "id": "T-113",
+      "title": "Smart player selection + predictive interception",
+      "priority": "P1",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "Skill P0: chọn cầu thủ có xác suất cắt bóng cao nhất (predictive interception model, ball-vel 2D + time-to-intercept); xác minh switch qua T-106 tracker evidence trước khi nhận là thành công.",
+      "created_by": "hermes (Sếp proposal)",
+      "dispatch_note": "Dispatched proc_779cf4f1ae79 worktree task/T-113 (card _prompts/T-113.md) — SetPieceController FSM + phase-detect radar-augmented + AttackingPlanner + ShootingController (hold calibration); deterministic rule layer per GPT conditional GO.",
+      "summary": "Merged b508bac (fe0d563 main): SetPieceController FSM DETECT->PLAN->EXECUTE->VERIFY->COOLDOWN->IN_MATCH; phase detect >=2 signals + >=3 frames stable; camera_sweep never counts; fail-closed UNKNOWN_SET_PIECE -> OWNER_NOTIFICATION; BallPicker stateless blob pick (radar.jsonl has no ball col); corner geometry suppresses touchline (throw-in/corner cannot both radar-true); hold_ms injectable calibration, uncalibrated -> short pass + flag; hold>2s -> owner_approval_required never pressed; open flag: our-vs-their throw-in needs possession UI cue.",
+      "result": "b508bac -> merge fe0d563; 278 tests OK (+23)."
+    },
+    {
+      "id": "T-114",
+      "title": "Human correction data loop (DAgger-style)",
+      "priority": "P1",
+      "status": "todo",
+      "assignee": "devin",
+      "spec": "Sau baseline: người chơi sửa tình huống bot thất bại (data trong Open Soccer); mỗi case log reason; dùng làm DATA chứ KHÔNG RL; trước khi dùng phải qua QA T-109."
+    },
+    {
+      "id": "T-117",
+      "title": "Integrate controller-overlay dataset toolkit (staged ZIP, Windows-ported, adapted)",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "docs/CONTROLLER_DATASET_AUDIT_PLAN.md + card _prompts/T-117.md — port 5 modules (core/pipeline/storage/quality/export_adapter) to agent/overlay_extract/, msvcrt lock replacing fcntl, button map via overlay_profile.yaml (unmapped -> staging, never coerced), resample preserves sub-frame presses, validity_mask kept, tests ported to unittest (+>=20), train-gru mask support is a SEPARATE follow-up card.",
+      "dispatch_note": "proc_a36e730d1e77 worktree task/T-117",
+      "result": "merged 7238be1 (445 tests); real-video DATA BLOCKED=0"
+    },
+    {
+      "id": "T-122",
+      "title": "Rule-overlay arbiter: wire DefenseController + SetPieceController into live play path (shadow->active)",
+      "priority": "P0",
+      "status": "done",
+      "assignee": "devin",
+      "spec": "_prompts/T-122.md — agent/rule_overlay.py arbiter (SetPiece > Defense > BC, one source per tick, radar-staleness fail-closed, rate caps), --rule-overlay {off,shadow,active} in play_bc_pad, scripts/ab_rule_overlay.py harness",
+      "result": "merged 0ae34bf (521 tests OK, 7 skipped; 35 new); live A/B shadow round pending"
+    },
+    {
+      "id": "T-123",
+      "title": "Auto-ingest keyboard sessions into learning loop (watcher parity)",
+      "priority": "P1",
+      "status": "todo",
+      "assignee": "devin",
+      "spec": "auto_train watches pad sessions only; wire scripts/kbd_session_pipeline.py output (out/fc/kbd_trial/sessions/*) into the same VALID-session detection so every owner keyboard session auto-converts+trains; no auto-promote"
+    }
+  ],
+  "backlog": []
 }

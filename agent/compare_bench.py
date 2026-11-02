@@ -53,6 +53,7 @@ sys.path.insert(0, str(REPO / "agent"))  # agent/    -> flat import
 
 from agent import feature_cache as fc  # noqa: E402
 from agent import train_gru as tg      # noqa: E402
+from agent import dataset_contract as dc  # noqa: E402
 from nitrogen.shared import BUTTON_ACTION_TOKENS  # noqa: E402
 
 # Offline release thresholds -- GPT item 10 (documented here, applied in
@@ -111,14 +112,20 @@ def event_pr(pred_flags, true_flags, t, gap_s: float = 0.0) -> dict:
 def evaluate_blocks(blocks, window: int = 32, stick_eps: float = STICK_EPS,
                     event_gap_s: float = EVENT_GAP_S) -> dict:
     """Metric battery over predicted-vs-true blocks. Each block:
-    {probs (N,21), axes_pred (N,2), truth_b (N,21), truth_a (N,2), t (N)}.
-    Frame metrics accumulate globally; event/sequence metrics stay inside
-    block boundaries (a press window never crosses a cut)."""
+    {probs (N,21), axes_pred (N,2), truth_b (N,21), truth_a (N,2), t (N),
+    optional mask_b (N,21), mask_a (N,4), src (N,)}.
+
+    Masked metrics (T-118): a dim/row with mask 0 contributes NOTHING -- it
+    is not a zero label. Only observed elements enter tp/fp/fn/hits/mae,
+    only fully-observed frames count as no-op evidence (GPT item 8), exact
+    match ignores masked dims, and windows need every row evaluable. Frame
+    metrics accumulate globally; event/sequence metrics stay inside block
+    boundaries."""
     N_BTN = len(BUTTON_ACTION_TOKENS)
     tp = np.zeros(N_BTN)
     fp = np.zeros(N_BTN)
     fn = np.zeros(N_BTN)
-    hits = total = exact = 0
+    hits = total = exact = exact_n = 0
     mae_sum = mae_n = ctrl_sum = ctrl_n = 0.0
     win_full = win_n = 0
     ev_pred_n = np.zeros(N_BTN)
@@ -126,6 +133,7 @@ def evaluate_blocks(blocks, window: int = 32, stick_eps: float = STICK_EPS,
     ev_true_n = np.zeros(N_BTN)
     ev_true_hit = np.zeros(N_BTN)
     idle = south_pred = rt_pred = 0
+    full_obs_rows = true_noop_rows = pred_idle_full = partial_rows = 0
     i_south = BUTTON_ACTION_TOKENS.index("SOUTH")
     i_rt = BUTTON_ACTION_TOKENS.index("RIGHT_TRIGGER")
 
@@ -135,40 +143,63 @@ def evaluate_blocks(blocks, window: int = 32, stick_eps: float = STICK_EPS,
         tb = np.asarray(blk["truth_b"], dtype=np.float32)
         ta = np.asarray(blk["truth_a"], dtype=np.float32)
         t = np.asarray(blk["t"], dtype=np.float64)
+        n = len(t)
         pred = (probs > 0.5)
         true = tb.astype(bool)
-        tp += (pred & true).sum(axis=0)
-        fp += (pred & ~true).sum(axis=0)
-        fn += (~pred & true).sum(axis=0)
-        hits += int((pred == true).sum())
-        total += true.size
+        mb = (np.asarray(blk["mask_b"], dtype=bool)
+              if blk.get("mask_b") is not None
+              else np.ones((n, N_BTN), dtype=bool))
+        ma = (np.asarray(blk["mask_a"], dtype=bool)
+              if blk.get("mask_a") is not None
+              else np.ones((n, 4), dtype=bool))
+        assert mb.shape == true.shape, "mask_b shape must match truth"
+        assert ma.shape == (n, 4), "mask_a must be (N,4)"
+        ma2 = ma[:, :2]                            # lx, ly only
+        tp += (pred & true & mb).sum(axis=0)
+        fp += (pred & ~true & mb).sum(axis=0)
+        fn += (~pred & true & mb).sum(axis=0)
+        hits += int(((pred == true) & mb).sum())
+        total += int(mb.sum())
         south_pred += int(pred[:, i_south].sum())
         rt_pred += int(pred[:, i_rt].sum())
+        full_obs = mb.all(axis=1)
+        quiet = ~true.any(axis=1)
+        full_obs_rows += int(full_obs.sum())
+        true_noop_rows += int((full_obs & quiet).sum())
+        partial_rows += int((~full_obs).sum())
         no_btn = ~pred.any(axis=1)
         no_stick = (np.abs(pa[:, 0]) <= stick_eps) & (np.abs(pa[:, 1]) <= stick_eps)
         idle += int((no_btn & no_stick).sum())
+        pred_idle_full += int((no_btn & no_stick & full_obs).sum())
 
         pred_bin = np.where(np.abs(pa) <= stick_eps, 0, np.sign(pa))
         true_bin = np.where(np.abs(ta) <= stick_eps, 0, np.sign(ta))
-        exact_rows = ((pred == true).all(axis=1)
-                      & (pred_bin == true_bin).all(axis=1))
-        exact += int(exact_rows.sum())
+        row_ok = (((pred == true) | ~mb).all(axis=1)
+                  & ((pred_bin == true_bin) | ~ma2).all(axis=1))
+        row_ev = mb.any(axis=1) | ma2.any(axis=1)  # >=1 observed element
+        exact += int((row_ok & row_ev).sum())
+        exact_n += int(row_ev.sum())
 
         err = np.abs(pa - ta)
-        mae_sum += float(err.sum())
-        mae_n += err.size
-        ctrl = (np.abs(ta[:, 0]) > stick_eps) | (np.abs(ta[:, 1]) > stick_eps)
-        ctrl_sum += float(err[ctrl].sum())
-        ctrl_n += int(ctrl.sum() * err.shape[1])
+        mae_sum += float((err * ma2).sum())
+        mae_n += int(ma2.sum())
+        ctrl_rows = (np.abs(ta[:, 0]) > stick_eps) | (np.abs(ta[:, 1]) > stick_eps)
+        ctrl_el = ctrl_rows[:, None] & ma2
+        ctrl_sum += float((err * ctrl_el).sum())
+        ctrl_n += int(ctrl_el.sum())
 
         for e in tg.window_ends([(0, len(t))], window):
+            w0 = e - window + 1
+            if not row_ev[w0:e + 1].all():
+                continue               # a masked row makes the window inert
             win_n += 1
-            if exact_rows[e - window + 1:e + 1].all():
+            if row_ok[w0:e + 1].all():
                 win_full += 1
 
         for bi in range(N_BTN):
-            pev = _events_from_binary(pred[:, bi], t, event_gap_s)
-            tev = _events_from_binary(true[:, bi], t, event_gap_s)
+            obs = mb[:, bi]
+            pev = _events_from_binary(pred[:, bi] & obs, t, event_gap_s)
+            tev = _events_from_binary(true[:, bi] & obs, t, event_gap_s)
             ev_pred_n[bi] += len(pev)
             ev_true_n[bi] += len(tev)
             ev_pred_hit[bi] += sum(
@@ -199,21 +230,52 @@ def evaluate_blocks(blocks, window: int = 32, stick_eps: float = STICK_EPS,
                 "pred_events": int(ev_pred_n[bi])}
     active = [v for v in per_button.values() if v["support"] >= MIN_SUPPORT]
     n_rows = max(1, sum(len(b["t"]) for b in blocks))
+    noop = {"fully_observed_rows": int(full_obs_rows),
+            "partial_observed_rows": int(partial_rows),
+            "true_noop": int(true_noop_rows),
+            "pred_idle_fully_observed": int(pred_idle_full),
+            "true_noop_rate": round(true_noop_rows / max(1, full_obs_rows), 4)}
     return {"frames": n_rows,
+            "observed_button_elems": int(total),
             "button_acc": round(hits / max(1, total), 4),
             "macro_f1": (round(float(np.mean([v["f1"] for v in active])), 4)
                          if active else 0.0),
             "per_button": per_button,
             "event_per_button": per_button_events,
-            "exact_action_match": round(exact / n_rows, 4),
+            "exact_action_match": round(exact / max(1, exact_n), 4),
             "stick_mae": round(mae_sum / max(1, mae_n), 4),
             "stick_mae_controlled": round(ctrl_sum / max(1, ctrl_n), 4),
             "controlled_frames_ratio": round(ctrl_n / max(1, mae_n), 4),
             "window_exact_match": round(win_full / max(1, win_n), 4),
             "windows": win_n,
+            "noop": noop,
             "predicted_south_spam_rate": round(south_pred / n_rows, 4),
             "predicted_rt_spam_rate": round(rt_pred / n_rows, 4),
             "predicted_idle_ratio": round(idle / n_rows, 4)}
+
+
+def per_source_metrics(blocks, metrics_of) -> dict:
+    """{source_id: metrics} -- eval rows aggregated by contract source_id.
+
+    Rows whose source resolved to weight 0 still appear in the breakdown
+    (their dims are fully masked so the metrics are inert) -- the table
+    never hides data that reached evaluation."""
+    by_src = {}
+    for blk in blocks:
+        src = blk.get("src")
+        if src is None:
+            src = np.asarray(["unattributed"] * len(blk["t"]))
+        for s in np.unique(src):
+            sel = (src == s)
+            sub = {k: (v[sel] if isinstance(v, np.ndarray)
+                       and v.shape[0] == sel.shape[0] else v)
+                   for k, v in blk.items()}
+            by_src.setdefault(str(s), []).append(sub)
+    res = {}
+    for s, subs in sorted(by_src.items()):
+        m = metrics_of(subs)
+        res[s] = m
+    return res
 
 
 # ---------------------------------------------------------------- predictors
@@ -308,14 +370,19 @@ def load_eval_rows(cfg, manifest: dict) -> tuple[list[dict], str]:
                                           or "HUMAN", cache_dir))
         out.append({"session_id": sid, "dir": str(d), "cache": str(cache),
                     "row_start": int(r.get("row_start") or 0),
-                    "row_end": r.get("row_end")})
+                    "row_end": r.get("row_end"),
+                    "label_source": (sess or {}).get("label_source") or "HUMAN",
+                    "source_id": r.get("source_id")
+                    or (sess or {}).get("source_id")})
     tg.guard_holdout(sel["holdout"], [r["session_id"] for r in out])
     return out, source
 
 
-def load_eval_blocks(eval_rows) -> list[dict]:
+def load_eval_blocks(eval_rows, weights=None) -> list[dict]:
     """Slice the eval rows out of their caches -> eval blocks with truth
-    labels, timestamps and absolute frame paths."""
+    labels, timestamps, absolute frame paths and the T-118 contract arrays
+    (mask_b/mask_a/src) so metrics are masked, never zero-filled."""
+    sw = weights if weights is not None else dc.load_source_weights(None)
     blocks = []
     for r in eval_rows:
         c = tg.load_cache(r["cache"])
@@ -323,12 +390,18 @@ def load_eval_blocks(eval_rows) -> list[dict]:
         s, e = r["row_start"], (r["row_end"] if r["row_end"] is not None else n)
         e = min(int(e), n)
         d = Path(r["dir"])
+        ann = dc.session_label_arrays(
+            c, d, ctx={"label_source": r.get("label_source"),
+                       "source_id": r.get("source_id")}, weights=sw)
         blocks.append({"session_id": r["session_id"], "dir": r["dir"],
                        "cache": r["cache"], "row_start": s, "row_end": e,
                        "files": [str(d / f) for f in c["files"][s:e]],
                        "truth_b": c["labels_buttons"][s:e],
                        "truth_a": c["labels_axes"][s:e, :2],
                        "t": c["t"][s:e],
+                       "mask_b": ann["mask_b"][s:e],
+                       "mask_a": ann["mask_a"][s:e],
+                       "src": ann["source"][s:e],
                        "_cache": c})
     return blocks
 
@@ -414,8 +487,13 @@ def run_bench(cfg) -> dict:
               "thresholds": dict(THRESHOLDS),
               "metric_conventions": {
                   "macro_f1_min_support": MIN_SUPPORT,
+                  "masked": True, "contract_version": dc.CONTRACT_VERSION,
                   "stick_eps": STICK_EPS, "event_gap_s": cfg.event_gap_s,
                   "window": cfg.window, "device": device}}
+
+    m_of = lambda b: evaluate_blocks(
+        b, window=cfg.window, stick_eps=cfg.stick_eps,
+        event_gap_s=cfg.event_gap_s)
 
     # -- Benchmark A: champion (per-frame stack-N BC)
     print(f"[bench] champion {cfg.champion} on {len(blocks)} block(s)")
@@ -428,11 +506,15 @@ def run_bench(cfg) -> dict:
         per_model_blocks["champion"].append(
             {"probs": c_probs[off:off + n], "axes_pred": c_axes[off:off + n],
              "truth_b": blk["truth_b"], "truth_a": blk["truth_a"],
-             "t": blk["t"], "session_id": blk["session_id"]})
+             "t": blk["t"], "session_id": blk["session_id"],
+             "mask_b": blk["mask_b"], "mask_a": blk["mask_a"],
+             "src": blk["src"]})
         off += n
     champ_metrics = evaluate_blocks(per_model_blocks["champion"],
                                     window=cfg.window, stick_eps=cfg.stick_eps,
                                     event_gap_s=cfg.event_gap_s)
+    champ_metrics["per_source"] = per_source_metrics(
+        per_model_blocks["champion"], m_of)
     champ_metrics["name"] = "champion"
     champ_metrics["ckpt"] = str(cfg.champion)
     champ_metrics["model"] = "per-frame ResNet-18 BC (stack-N)"
@@ -467,11 +549,14 @@ def run_bench(cfg) -> dict:
             gblocks.append({"probs": g_probs[off:off + n],
                             "axes_pred": g_axes[off:off + n],
                             "truth_b": blk["truth_b"], "truth_a": blk["truth_a"],
-                            "t": blk["t"], "session_id": blk["session_id"]})
+                            "t": blk["t"], "session_id": blk["session_id"],
+                            "mask_b": blk["mask_b"], "mask_a": blk["mask_a"],
+                            "src": blk["src"]})
             off += n
         gm = evaluate_blocks(gblocks, window=cfg.window,
                              stick_eps=cfg.stick_eps,
                              event_gap_s=cfg.event_gap_s)
+        gm["per_source"] = per_source_metrics(gblocks, m_of)
         gm["name"] = name
         gm["ckpt"] = str(gpath)
         gm["model"] = "GRU-BC"
@@ -479,9 +564,6 @@ def run_bench(cfg) -> dict:
         gm["feature_layout"] = layout
         gm["window_trained"] = meta.get("window")
         if skill_tags_path:
-            m_of = lambda b: evaluate_blocks(
-                b, window=cfg.window, stick_eps=cfg.stick_eps,
-                event_gap_s=cfg.event_gap_s)
             if champ_skill is None:
                 champ_skill = _skill_metrics(per_model_blocks["champion"],
                                              skill_tags_path, m_of)

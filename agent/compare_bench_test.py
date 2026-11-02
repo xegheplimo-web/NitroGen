@@ -23,20 +23,25 @@ from agent import train_gru as tg      # noqa: E402
 
 
 def _write_cache(path: Path, n: int, *, buttons, axes, t, sid="sess",
-                 radar_dim=4) -> Path:
+                 radar_dim=4, observed_mask=None, source_id=None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.RandomState(1)
     meta = {"kind": "feature_cache", "session_id": sid,
             "feature_schema_hash": "f", "encoder_hash": None,
             "normalizer_version": "raw_v1", "source_sha256": "s",
             "label_source": "HUMAN", "frames": n, "emb_dim": None, "stack": 3}
-    np.savez_compressed(
-        path, _meta=np.asarray(json.dumps(meta)),
-        radar_feat=rng.rand(n, radar_dim).astype(np.float32),
-        labels_buttons=buttons.astype(np.float32),
-        labels_axes=axes.astype(np.float32), t=np.asarray(t, np.float64),
-        i=np.arange(n),
-        files=np.asarray([f"frames/{k:06d}.jpg" for k in range(n)]))
+    arrs = {"_meta": np.asarray(json.dumps(meta)),
+            "radar_feat": rng.rand(n, radar_dim).astype(np.float32),
+            "labels_buttons": buttons.astype(np.float32),
+            "labels_axes": axes.astype(np.float32),
+            "t": np.asarray(t, np.float64),
+            "i": np.arange(n),
+            "files": np.asarray([f"frames/{k:06d}.jpg" for k in range(n)])}
+    if observed_mask is not None:
+        arrs["observed_mask"] = np.asarray(observed_mask)
+    if source_id is not None:
+        arrs["source_id"] = np.asarray(source_id)
+    np.savez_compressed(path, **arrs)
     return path
 
 
@@ -207,6 +212,112 @@ class TestMetricsCalc(unittest.TestCase):
         self.assertAlmostEqual(m["button_acc"], 1.0, places=4)
 
 
+class TestMaskedMetrics(unittest.TestCase):
+    def test_masked_dims_contribute_nothing(self):
+        # Same fixture as the unmasked hand-computed test but with button dim
+        # 18 fully masked: its fp/fn must drop out of every metric.
+        probs = np.zeros((6, 21), np.float32)
+        probs[:, 5] = 0.9
+        probs[0, 18] = 0.8                 # fp on a masked dim -> inert
+        truth = np.zeros((6, 21), np.float32)
+        truth[:, 5] = 1.0
+        truth[3, 18] = 1.0                 # fn on a masked dim -> inert
+        mb = np.ones((6, 21), np.bool_)
+        mb[:, 18] = False
+        t = np.arange(6, dtype=np.float64) * 0.1
+        blk = [{"probs": probs, "axes_pred": np.zeros((6, 2), np.float32),
+                "truth_b": truth, "truth_a": np.zeros((6, 2), np.float32),
+                "t": t, "mask_b": mb}]
+        m = cb.evaluate_blocks(blk, window=3, stick_eps=0.15,
+                               event_gap_s=0.0)
+        self.assertAlmostEqual(m["button_acc"], 1.0, places=4)
+        self.assertNotIn("SOUTH", m["per_button"])
+        # exact match: row0's fp is on a masked dim -> all rows exact
+        self.assertAlmostEqual(m["exact_action_match"], 1.0, places=4)
+
+    def test_fully_masked_row_contributes_nothing(self):
+        probs = np.zeros((4, 21), np.float32)
+        probs[:, 5] = 0.9
+        truth = np.zeros((4, 21), np.float32)
+        truth[:, 5] = 1.0
+        truth[2, 0] = 1.0                  # would be a fn if counted
+        probs[2, 0] = 0.0
+        probs[2, 1] = 0.9                  # would be an fp if counted
+        mb = np.ones((4, 21), np.bool_)
+        mb[2, :] = False                   # whole row unobserved
+        t = np.arange(4, dtype=np.float64) * 0.1
+        blk = [{"probs": probs, "axes_pred": np.zeros((4, 2), np.float32),
+                "truth_b": truth, "truth_a": np.zeros((4, 2), np.float32),
+                "t": t, "mask_b": mb}]
+        m = cb.evaluate_blocks(blk, window=2, stick_eps=0.15,
+                               event_gap_s=0.0)
+        # 63 observed elements, all correct -- NOT 4x21 minus errors
+        self.assertAlmostEqual(m["button_acc"], 1.0, places=4)
+        # the masked row is not counted as an exact row either
+        self.assertAlmostEqual(m["exact_action_match"], 1.0, places=4)
+
+    def test_masked_axis_contributes_nothing(self):
+        probs = np.zeros((3, 21), np.float32)
+        truth = np.zeros((3, 21), np.float32)
+        pa = np.zeros((3, 2), np.float32)
+        ta = np.zeros((3, 2), np.float32)
+        pa[:, 1] = 1.0                     # ly pred wrong everywhere
+        ta[:, 1] = -1.0                    # ly truth far
+        ma = np.ones((3, 4), np.bool_)
+        ma[:, 1] = False                   # ly unobserved
+        mb = np.ones((3, 21), np.bool_)
+        t = np.arange(3, dtype=np.float64) * 0.1
+        blk = [{"probs": probs, "axes_pred": pa, "truth_b": truth,
+                "truth_a": ta, "t": t, "mask_b": mb, "mask_a": ma}]
+        m = cb.evaluate_blocks(blk, window=2, stick_eps=0.15,
+                               event_gap_s=0.0)
+        self.assertAlmostEqual(m["stick_mae"], 0.0, places=4)
+
+    def test_noop_compliance_partial_rows_not_counted(self):
+        # A frame is only 'no-op' when every button dim is observed; partial
+        # masks never count as idle evidence.
+        probs = np.zeros((4, 21), np.float32)
+        truth = np.zeros((4, 21), np.float32)
+        mb = np.ones((4, 21), np.bool_)
+        mb[1, 0] = False                   # row1 partially observed
+        mb[2, :] = False                   # row2 fully unobserved
+        t = np.arange(4, dtype=np.float64) * 0.1
+        blk = [{"probs": probs, "axes_pred": np.zeros((4, 2), np.float32),
+                "truth_b": truth, "truth_a": np.zeros((4, 2), np.float32),
+                "t": t, "mask_b": mb}]
+        m = cb.evaluate_blocks(blk, window=2, stick_eps=0.15,
+                               event_gap_s=0.0)
+        noop = m["noop"]
+        self.assertEqual(noop["fully_observed_rows"], 2)     # rows 0,3 only
+        self.assertEqual(noop["true_noop"], 2)               # rows 0,3
+        self.assertEqual(noop["partial_observed_rows"], 2)   # rows 1,2
+
+    def test_per_source_breakdown(self):
+        # Two rows from two sources: the breakdown separates their metrics
+        # and a fully-masked source still shows up with inert metrics.
+        probs = np.zeros((2, 21), np.float32)
+        probs[:, 5] = 0.9
+        truth = np.zeros((2, 21), np.float32)
+        truth[:, 5] = 1.0
+        truth[1, 7] = 1.0                    # miss on the overlay row only
+        mb = np.ones((2, 21), np.bool_)
+        t = np.arange(2, dtype=np.float64) * 0.1
+        blk = [{"probs": probs, "axes_pred": np.zeros((2, 2), np.float32),
+                "truth_b": truth, "truth_a": np.zeros((2, 2), np.float32),
+                "t": t, "mask_b": mb,
+                "src": np.asarray(["human_demo", "overlay_observed"])}]
+        m_of = lambda b: cb.evaluate_blocks(b, window=2, stick_eps=0.15,
+                                            event_gap_s=0.0)
+        per = cb.per_source_metrics(blk, m_of)
+        self.assertIn("human_demo", per)
+        self.assertIn("overlay_observed", per)
+        self.assertEqual(per["human_demo"]["frames"], 1)
+        self.assertEqual(per["overlay_observed"]["frames"], 1)
+        self.assertAlmostEqual(per["human_demo"]["button_acc"], 1.0)
+        self.assertAlmostEqual(per["overlay_observed"]["button_acc"],
+                               20 / 21, places=3)
+
+
 class TestPredictors(unittest.TestCase):
     def test_predict_gru_runs_scripted(self):
         import torch
@@ -284,6 +395,16 @@ class TestBenchRun(unittest.TestCase):
             self.assertEqual(rep["inputs"]["eval_source"], "split_spec")
             self.assertIn("manifest_sha256", rep["inputs"])
             self.assertIn("va", rep["inputs"]["cache_sha256"])
+            # T-118 masked metrics + per-source breakdown at run level
+            gm = rep["results"]["gru_seed42"]
+            self.assertTrue(rep["inputs"]["metric_conventions"]["masked"])
+            self.assertIn("per_source", gm)
+            self.assertIn("human_demo", gm["per_source"])
+            self.assertEqual(gm["per_source"]["human_demo"]["frames"], 12)
+            self.assertIn("per_source", rep["results"]["champion"])
+            noop = gm["noop"]
+            self.assertEqual(noop["fully_observed_rows"], 12)
+            self.assertEqual(noop["partial_observed_rows"], 0)
 
     def test_manifest_eval_rows_when_no_spec(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,0 +1,81 @@
+# source_weights.yaml — T-118 masked-loss source + per-dim weight table.
+#
+# Authority: docs/gpt_consult_padlab_fifa_20261102.md items 4/7/8.
+#
+# `sources` = sample-level source weight w_src (GPT item 4). A row whose
+# resolved source_id is not listed here gets default_source_weight = 0.0 —
+# HARD-EXCLUDED from training (unlicensed sources never enter the loss,
+# including self-supervised-style passes). Excluded rows also get an
+# all-false observed_mask so even a misconfigured downstream sums zero.
+#
+# `aliases` maps legacy/foreign identifiers (manifest label_source values,
+# episode.jsonl fields, upstream PADLAB vocab) onto canonical source_ids.
+# Lookup order per row: row.source_id -> session source_id -> row.label_source
+# -> session label_source -> alias -> sources table -> default (0.0).
+#
+# `buttons` / `axes` = per-output-dim class weights w_j in
+# L_button = sum(m*c*w_j*w_row*BCE) / sum(m*c*w_j*w_row) + eps (GPT item 7).
+# `axes` keys are the four label-axis slots lx,ly,lt,rt.
+#
+# `heads` = head-level coefficients (GPT item 7: L = L_button + 0.5 L_stick
+# + 0.25 L_trigger). The GRU has no trigger head yet — L_trigger is wired in
+# the loss for when it lands; lt/rt masks are already tracked.
+
+schema_version: 1
+
+default_source_weight: 0.0
+
+sources:
+  human_demo: 1.0         # direct-input recorder demos (session1 et al.)
+  human_pilot: 1.0        # direct-input recorder pilot sessions
+  human_correction: 1.0   # takeover/correction sessions (dataset_qa vocab)
+  overlay_observed: 0.8   # GPT item 4 band 0.7-0.9 for aligned overlay labels
+  handcam_licensed: 0.3   # GPT item 4: licensed Group B, may rise to 0.5 max
+
+aliases:
+  HUMAN: human_demo                 # record_pad/dataset_qa default tag
+  human: human_demo
+  human_demo: human_demo
+  human_pilot: human_pilot
+  human_correction: human_correction
+  overlay_observed: overlay_observed
+  observed_overlay: overlay_observed  # upstream PADLAB spelling
+  handcam_licensed: handcam_licensed
+  synthetic_test: synthetic_test    # unlisted -> weight 0 -> excluded anyway
+
+# Per-button class weights w_j (all default 1.0; override per token here).
+buttons:
+  BACK: 1.0
+  DPAD_DOWN: 1.0
+  DPAD_LEFT: 1.0
+  DPAD_RIGHT: 1.0
+  DPAD_UP: 1.0
+  EAST: 1.0
+  GUIDE: 1.0
+  LEFT_SHOULDER: 1.0
+  LEFT_THUMB: 1.0
+  LEFT_TRIGGER: 1.0
+  NORTH: 1.0
+  RIGHT_BOTTOM: 1.0
+  RIGHT_LEFT: 1.0
+  RIGHT_RIGHT: 1.0
+  RIGHT_SHOULDER: 1.0
+  RIGHT_THUMB: 1.0
+  RIGHT_TRIGGER: 1.0
+  RIGHT_UP: 1.0
+  SOUTH: 1.0
+  START: 1.0
+  WEST: 1.0
+
+# Per-axis-dim class weights w_j for labels_axes slots [lx, ly, lt, rt].
+axes:
+  lx: 1.0
+  ly: 1.0
+  lt: 1.0
+  rt: 1.0
+
+# Head coefficients in the total loss (GPT item 7).
+heads:
+  button: 1.0
+  stick: 0.5
+  trigger: 0.25

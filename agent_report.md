@@ -1,184 +1,145 @@
-# Agent Report — T-118: masked-loss training (per-dim observed_mask) + schema contract
+# T-122 — Rule-overlay arbiter: DefenseController + SetPieceController → live play path
 
-## Status: DONE — code-verified (486 tests: 445 baseline + 41 new, all green; 7 pre-existing env skips)
+Base: main `17a5485`, worktree `T-122`, branch `task/T-122`. One cohesive change:
+a per-tick, fail-closed arbiter between three command sources, wired into
+`PlayCore.step()` and exposed as `--rule-overlay {off,shadow,active}`.
 
-Authority: `docs/gpt_consult_padlab_fifa_20261102.md` items 4/6/7/8/12. Base:
-`main @ 55dbba2` (worktree T-118). Continues Unified-Policy §5.
+## 1. Arbiter rules actually implemented (`agent/rule_overlay.py`)
 
-**No real GPU/game/video run** — everything verified on synthetic CPU fixtures.
-The first GRU baseline is a Hermes-ops job; the exact command is below. The
-champion (`out/fc/bc/policy_s3.pt`) and the locked holdout (`session2`) were
-never touched: `guard_holdout` still rejects holdout ids in train/eval rows.
-
-## Contract schema (`agent/dataset_contract.py`)
-
-Every label row resolves to 25 output dims = 21 `BUTTON_ACTION_TOKENS` buttons
-+ 4 axis slots `[lx, ly, lt, rt]`:
-
-| field | shape | semantics |
+| Rule | Implementation | Constant |
 |---|---|---|
-| `observed_mask[t,j]` | (N,25) | was dim j actually observed? `False` ⇒ contributes **nothing** (never a zero label) |
-| `confidence[t,j]` | (N,25) | optional; defaults `1.0` where observed, `0.0` where not |
-| `source_id` | (N,) | canonical source id → `w_src` |
-| `label_source` | row/session | `HUMAN`/`overlay_observed`/…; **missing ⇒ row excluded** |
-| `w_src` | (N,) | resolved source weight from `source_weights.yaml` |
+| Source priority | `SetPieceController` > `DefenseController` > BC policy | `ENGAGED_STATES = ("DETECT","PLAN","EXECUTE")` — setpiece owns a tick only in these FSM states (VERIFY/COOLDOWN/IN_MATCH fall through); engaged with empty `buttons` still owns the tick (pad neutral) |
+| One source per tick | When overlay wins, `PlayCore` REPLACES the whole command (buttons+triggers+stick); no merge with BC | `odec["applied"]` → `pressed=list(buttons); held=[]; lt=rt=0; lx=ly=0.0` |
+| Held-button guard | Defense LB suppressed when `LEFT_SHOULDER ∈ bc_buttons ∪ bc_held` → `reason="lb_held"`; set-piece EXECUTE buttons are FSM-required and always allowed | — |
+| Staleness fail-closed | `radar_state` None or `ok=False` → `radar_missing`; `age_ms` None/<0/>max → `radar_stale`; controllers still observe the tick with sanitized input (ok=False / empty blobs) | `radar_max_age_ms = 250.0` |
+| Global rate cap | ≤ `max_actions` overlay actuations inside sliding `action_window_s`; an action exactly `window_s` old still counts | `max_actions = 2`, `action_window_s = 1.0` |
+| LB tap cap | ≥ `lb_min_gap_s` between two LB taps; an LB tap also consumes a global slot | `lb_min_gap_s = 0.6` |
+| Shadow parity | `mode="shadow"` computes identical decisions and consumes rate budget identically; `applied` is always `False` → BC pad output passes through untouched | `OverlayConfig.mode` |
+| Observability | One row per gated tick appended to `radar.jsonl` | `{"type":"overlay","t_ms","mode","src","action","reason","buttons","hold_ms","applied","stale","age_ms","bc":{"buttons","held"},"suppressed","defense","setpiece"}`; `src ∈ {"bc","overlay:defense","overlay:setpiece"}` |
 
-Precedence per cache row (`session_label_arrays`): (1) `observed_mask`/
-`confidence`/`source_id` arrays already inside the `.npz` cache; (2) the
-session's label rows aligned through the cache `i` key; (3) human-source
-default = fully observed, conf 1.0 (a recorder observes every dim). Strict
-rules: `UNKNOWN` button with mask true → `ContractError`; `source_weight=0`
-rows carry an all-false mask **and** are dropped before window sampling.
+`--defense-controller` compat: `resolve_overlay_mode("off", True) → ("active", setpiece_disabled)`
+— the flag keeps working, now routed through the arbiter (defense only).
+Semantic delta vs the pre-T-122 merge path: an applied LB tick now yields a
+single-source tick (LB only) instead of LB merged into the policy output —
+that is the card's "no interleaving" rule, ~83 ms at 12 fps. `dc_log.jsonl`
+is still written under `--defense-controller` from the embedded defense
+decision. `PlayCore(dc=...)` itself is untouched and still used by
+`golden_replay.py` for pre-T-122 records.
 
-`source_weights.yaml` — `w_src` table + per-dim `w_j` + head coefficients:
+## 2. Tests
 
-| source_id | w_src | | head | coef | | dim group | w_j |
-|---|---|---|---|---|---|---|---|
-| `human_demo` | 1.0 | | button | 1.0 | | each of 21 buttons | 1.0 |
-| `human_pilot` | 1.0 | | stick | 0.5 | | lx, ly | 1.0 |
-| `human_correction` | 1.0 | | trigger | 0.25 | | lt, rt | 1.0 |
-| `overlay_observed` | 0.8 | | | | | | |
-| `handcam_licensed` | 0.3 | | | | | | |
-| anything else | **0.0** = hard-excluded | | | | | | |
+New file `agent/rule_overlay_test.py` — **35 tests, all green**:
 
-`aliases` maps legacy ids (`HUMAN`→`human_demo`, `observed_overlay`→
-`overlay_observed`); lookup order: row.source_id → session source_id →
-row.label_source → session label_source → alias → sources → default 0.
+- `TestPriorityMatrix` (5): setpiece EXECUTE beats defense+BC; engaged-empty-buttons
+  still owns the tick; defense beats BC when setpiece idle; VERIFY falls through
+  to defense; all-idle → BC.
+- `TestStaleness` (7): missing/`ok=False` → `radar_missing`; age>250 → `radar_stale`;
+  boundary 250 ms allowed; `age_ms=None` stale; setpiece sees sanitized `ok=False`;
+  no overlay action on stale data.
+- `TestRateCaps` (4): 600 ms LB gap; ≤2 actuations/1 s sliding window (strict
+  boundary); suppressed intent recorded in `row["suppressed"]`; LB consumes a
+  global slot.
+- `TestSingleSource` (5): overlay tick replaces BC output (no merge, neutral
+  stick/triggers); empty-button ownership neutralises the pad; BC tick untouched
+  when idle; LB not re-issued while policy holds it (incl. min-hold).
+- `TestShadowMode` (3): never actuates; pad output identical to BC; same cap
+  accounting as active.
+- `TestCompatMapping` (5): `--defense-controller` → active+defense-only; explicit
+  flag wins; off stays off.
+- `TestEventSchema` (1): full row keys + JSON-serialisable for radar.jsonl.
+- `TestRealControllers` (6): real DefenseController far-ball LB tap; real
+  SetPieceController driven IN_MATCH→EXECUTE fires `short_pass`; all-idle no-op;
+  press-history sees current BC frame and is rewritten to the applied output;
+  overlay button armed into next tick's min-hold (~166 ms ≥ tap 120 ms).
 
-## Loss (final, `train_gru.masked_weighted_loss`)
+Full suite `python -m unittest discover -s agent -p "*test*.py"`:
 
-```
-L = c_b · Σ_tj(m·c·w_j·w_row·BCEWithLogits) / (Σ_tj m·c·w_j·w_row + ε)
-  + c_s · Σ_tk(m·c·w_k·w_row·SmoothL1)    / (Σ_tk m·c·w_k·w_row + ε)
-  + c_t · (same, trigger dims)            -- unwired: no trigger head exists
-```
+| | baseline `17a5485` | this branch |
+|---|---|---|
+| tests | 417 | **452** |
+| errors | 32 (all `ModuleNotFoundError`: torch×17, cv2×11, yaml×4, av×3, pyarrow×1 — missing deps in this env, unrelated) | 32 (identical set) |
+| skipped | 7 | 7 |
 
-`w_row = w_src · w_noop`; `w_noop = 0.35` only for frames where **every**
-button dim is observed and no button is active (partial masks can never be
-idle evidence — GPT item 8). Rare-action oversampling uses the masked
-positive rate over **train rows only**, hard cap 3×. Val evaluation uses the
-same masked loss + masked button accuracy. Hyper-params unchanged:
-GRU-128×2, window 32, batch 32, AMP, clip 1.0, patience 5, max 50 epochs,
-seeds 42/123/2026. Meta json records `contract.version`, weights sha256,
-head coefs, per-session contract stats, `excluded_rows`.
+Zero new failures; the 32 errors are pre-existing environment gaps (this env has
+no torch/cv2/yaml/av/pyarrow). `play_core_test`, `defense_dc_test`,
+`setpiece_controller_test`, `golden_replay_test` all still pass.
 
-## Eval (`compare_bench.py`)
+## 3. A/B harness — `scripts/ab_rule_overlay.py`
 
-`evaluate_blocks` consumes `mask_b`/`mask_a`/`src` per block: tp/fp/fn/acc/
-MAE sum observed elements only; exact-match ignores masked dims; windows need
-every row evaluable; per-source breakdown (`per_source` on champion + every
-GRU) aggregates by `source_id` — a weight-0 source still appears with inert
-metrics, never hidden. `noop` block reports `fully_observed_rows`,
-`true_noop`, `pred_idle_fully_observed`, `partial_observed_rows`,
-`true_noop_rate`. Champion and GRU are still scored on identical rows/labels/
-metrics; `metric_conventions.masked=true` + contract version in `inputs`.
-
-## DATA_GATE (`python -m agent.dataset_contract --gate <dataset_dir>`)
-
-Pure offline checks — no game/video: contract parse, timestamp monotonicity,
-stick range [-1,1] + sign conventions, button-mapping coverage vs
-`overlay_profile.yaml` (overlay sessions only), provenance (source_id + sha),
-session-split leakage (manifest splits pairwise disjoint + distinct dirs).
-`--manifest` scopes the gate: only sessions it names are gated, stray dirs
-are SKIP-flagged, and any missing train/val session is a `manifest_coverage`
-FAIL.
-
-Real run on the frozen manifest dataset (verified during this card):
+`python scripts/ab_rule_overlay.py --help`:
 
 ```
-[SKIP] scope                  -- 7 dir(s) outside manifest: _elev, _smoke, _synth, kb3_lb_switch, run_20261101_humandemo1_kb, session3
-[PASS] contract               run_20261101_humandemo1_kb2      -- 17371 rows
-[PASS] timestamp_monotonic    run_20261101_humandemo1_kb2      -- 17371 rows strictly increasing
-[PASS] stick_range            run_20261101_humandemo1_kb2      -- in range (ly 1297+/1880-)
-[SKIP] button_mapping         run_20261101_humandemo1_kb2      -- not overlay-typed
-[PASS] provenance             run_20261101_humandemo1_kb2      -- source=HUMAN sha=40ea3f140aff
-[PASS] contract               session1                         -- 10597 rows
-[PASS] timestamp_monotonic    session1                         -- 10597 rows strictly increasing
-[PASS] stick_range            session1                         -- in range (ly 0+/0-)
-[SKIP] button_mapping         session1                         -- not overlay-typed
-[PASS] provenance             session1                         -- source=HUMAN sha=c3f4f3c00000
-[PASS] contract               session2                         -- 2573 rows
-[PASS] timestamp_monotonic    session2                         -- 2573 rows strictly increasing
-[PASS] stick_range            session2                         -- in range (ly 0+/0-)
-[SKIP] button_mapping         session2                         -- not overlay-typed
-[PASS] provenance             session2                         -- source=HUMAN sha=7a8afac7fffd
-[PASS] leakage                -- train=1 val=1 holdout=1 disjoint
-[gate] PASS sessions=3 checks=17
+usage: ab_rule_overlay.py [-h] [--policy POLICY] [--seconds SECONDS]
+                          [--record RECORD] [--title TITLE]
+                          [--analyze RECORD_DIR] [--extra ...]
+  --policy   policy checkpoint (default out/fc/bc/policy_s3.pt)
+  --seconds  length of the shadow round to launch (default 60)
+  --record   record dir for the launched run (default out/fc/ab_overlay_<ts>)
+  --title    game window title (default "FC ONLINE")
+  --analyze  skip the launch; analyse an existing record dir
+  --extra    extra args passed through to play_bc_pad.py
 ```
 
-## Hermes-ops: first GRU baseline (exact, resumable)
+Smoke run — 3 s synthetic feed (36 ticks @12 fps through the real
+`PlayCore`+`RuleOverlay` in shadow mode → `out/fc/ab_smoke/radar.jsonl`):
 
-Precondition — gate PASS on the frozen manifest dataset, then 3 seeds:
-
-```powershell
-cd E:\NitroGen-main
-.venv\Scripts\python.exe -m agent.dataset_contract `
-  --gate out\fc\dataset `
-  --manifest data\manifests\train_manifest_20261102.json `
-  --profile agent\overlay_extract\overlay_profile.yaml `
-  --json out\fc\bc\data_gate.json          # must print [gate] PASS
-
-foreach ($s in 42,123,2026) {
-  .venv\Scripts\python.exe -m agent.train_gru `
-    --root E:\NitroGen-main `
-    --manifest data\manifests\train_manifest_20261102.json `
-    --split manifest --seed $s --device cuda `
-    --source-weights agent\source_weights.yaml `
-    --out out\fc\bc\gru_w32_s$s.pt          # resumable: add --resume out\fc\bc\gru_w32_s$s.state.pt
-}
+```
+decision_ticks: 36   src_counts: {bc:31, overlay:defense:1, overlay:setpiece:4}
+overlay_would_own_ticks: 5        disagreement_rate: 0.1389
+pad_change_ticks: 2               pad_change_rate: 0.0556
+overlay_actions: {defense:switch:1, setpiece:none:3, setpiece:short_pass:1}
+suppressed: {}  applied_ticks: 0  mode: "shadow"  age_ms_max: 1.0
 ```
 
-Train = `session1`, val = `run_20261101_humandemo1_kb2` (manifest split;
-`session2` holdout is never an input — `guard_holdout` enforces). Outputs per
-seed: `gru_w32_s<seed>.pt` (TorchScript), `.state.pt` (resume), `.json`
-(meta incl. `split.eval_rows`, contract stats, weights sha).
+The launch path needs the live FC ONLINE window (play_bc_pad aborts rc=2
+without it) — `requires live match`. The `--analyze` path works offline on any
+record dir, demonstrated above.
 
-Benchmark A/B — champion vs all seeds on the identical eval rows/metrics:
+## 4. Exact commands for the two live A/B rounds (Hermes)
 
-```powershell
-.venv\Scripts\python.exe -m agent.compare_bench `
-  --root E:\NitroGen-main `
-  --manifest data\manifests\train_manifest_20261102.json `
-  --champion out\fc\bc\policy_s3.pt `
-  --gru out\fc\bc\gru_w32_s42.pt out\fc\bc\gru_w32_s123.pt out\fc\bc\gru_w32_s2026.pt `
-  --split-spec out\fc\bc\gru_w32_s42.json `
-  --device cuda --out out\fc\bc\bench_report_t118.json
+```bat
+:: round 1 — SHADOW: identical pad behaviour to today, decisions logged
+python agent\play_bc_pad.py --policy out\fc\bc\policy_s3.pt --seconds 90 ^
+    --record out\fc\ab_t122_shadow --rule-overlay shadow --radar-log
+
+python scripts\ab_rule_overlay.py --analyze out\fc\ab_t122_shadow
+:: or one-shot: python scripts\ab_rule_overlay.py --policy out\fc\bc\policy_s3.pt --seconds 90
+
+:: round 2 — ACTIVE: only if shadow disagreement/action mix looks sane
+python agent\play_bc_pad.py --policy out\fc\bc\policy_s3.pt --seconds 90 ^
+    --record out\fc\ab_t122_active --rule-overlay active --radar-log
+
+:: legacy compat check (same arbiter, defense only):
+python agent\play_bc_pad.py --policy out\fc\bc\policy_s3.pt --seconds 90 ^
+    --record out\fc\ab_t122_dc --defense-controller --radar-log
 ```
 
-Report contains `results.champion`, `results.gru_seed*` each with masked
-metrics + `per_source` + `noop` compliance + `verdict.offline_gate`
-(PASS/FAIL thresholds documented, promotion still needs the locked-holdout
-run + closed-loop/switch/set-piece gates — unchanged policy).
+What to look at: `radar.jsonl` `src_counts`/`disagreement_rate`,
+`overlay_actions`, `suppressed` (caps firing), and `summary.json`
+`overlay_applied_ticks` (must be 0 in shadow, >0 in active when the overlay
+engages). `--no-phase-skip` untouched.
 
-## Files
+## 5. UNKNOWN / not verified
 
-- new: `agent/dataset_contract.py` (+test), `agent/source_weights.yaml`
-- edited: `agent/train_gru.py` (+test), `agent/compare_bench.py` (+test)
-- untouched: `play_bc_pad`, `pilot_recorder`, `feature_cache`, `dataset_qa`,
-  `overlay_extract` (mapping stays `UNKNOWN` until calibrated), champion,
-  holdout
-
-## New tests (41)
-
-`dataset_contract_test` 27: row contract (mask/conf/source resolution,
-defaults, exclusion, UNKNOWN-mask error, missing label_source), session
-arrays (npz/label-file/human-default precedence, exclusion stats), weights
-loader (aliases, per-dim overrides, malformed file), gate PASS + every FAIL
-path (contract, monotonic, stick range, mapping missing, leakage,
-provenance, manifest scoping + coverage). `train_gru_test` +9: masked helpers (all-false dim ⇒ 0 loss,
-confidence scaling, weighted normalize, masked SmoothL1), no-op under
-partial mask, masked train-rate rare set, 3× oversample cap, end-to-end
-masked cache (overlay 0.8 + unlicensed excluded, no windows), deterministic
-same-seed masked runs, meta contract fields. `compare_bench_test` +5:
-masked dims/rows/axes contribute nothing, no-op compliance, per-source
-breakdown (function + run level).
-
-## Gaps (explicit)
-
-- Trigger head still does not exist; `lt`/`rt` masks/conf are carried by the
-  contract and the coefficient is reserved (`heads.trigger`) — no scoring.
-- The gate's leakage check only runs when a manifest is present (else SKIP);
-  button_mapping FAILs on any observed press of an unmapped button — honest
-  staging while `overlay_profile.yaml` is all-`UNKNOWN`.
-- Handcam (Group B) vocab is wired (`handcam_licensed` 0.3) but no licensed
-  session exists yet — unverified until data lands.
+- **Live behaviour unverified** — no FC ONLINE window / no torch/cv2/vgamepad in
+  this env: the wiring was verified by unit tests + a synthetic PlayCore feed,
+  not a real match. The shadow round above is the required gate before active.
+- **`attack_dir` is always 0 live** (no direction detector exists): the
+  set-piece FSM then plans `short_pass` for every corner incl. defensive ones,
+  and never takes a direct FK shot. Acceptable for v1; needs an attack-dir
+  signal (or per-half flag) to unlock verified corners/FKs.
+- **`ui` cues always `{}` live** — no UI detector wired; detection relies on
+  radar signals alone (min_signals=2 → touchline+stationary etc.).
+- **Other radar.jsonl consumers** (`round_evaluator`, `skill_tagger`,
+  `score_events`, `phase_button_stats`, `defense_shadow`, `replay_pickball`)
+  were NOT patched: arbitration rows (`"type":"overlay"`, no `"ok"` key) may
+  need a `row.get("type") == "overlay"` filter when run on overlay-era records.
+  `golden_replay.py` WAS patched (filters to `"ok" in r`).
+- **`hold_ms` from set-piece plans is logged but not timed against the pad** —
+  actuation uses the existing `btn_min_hold` mechanism (~166 ms @12 fps ≥ the
+  120 ms tap); no per-plan hold duration mapping yet (EXECUTE holds >2 s are
+  blocked upstream by the FSM's own `hold_approve_ms` gate anyway).
+- **`--defense-controller` no longer runs the old merge path**: if
+  `rule_overlay.py` cannot be imported the flag degrades to off (printed), not
+  to the legacy merge. The legacy `PlayCore(dc=...)` path is still tested and
+  used by `golden_replay.py`.

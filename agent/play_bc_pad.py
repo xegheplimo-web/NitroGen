@@ -65,6 +65,12 @@ try:  # rule layer: LB player-switch when the radar marker sits far from the bal
 except Exception:  # pragma: no cover
     DefenseConfig = DefenseController = None
 
+try:  # T-122: set-piece FSM + the per-tick arbiter between setpiece/defense/BC
+    from setpiece_controller import SetPieceController
+    from rule_overlay import OverlayConfig, RuleOverlay, resolve_overlay_mode
+except Exception:  # pragma: no cover
+    SetPieceController = OverlayConfig = RuleOverlay = resolve_overlay_mode = None
+
 try:  # functional core: probs + radar + clock -> pad command (FC-P0; pure, no I/O)
     from play_core import CoreConfig, PlayCore
 except Exception:  # pragma: no cover
@@ -152,7 +158,15 @@ def main() -> int:
                     help="rule overlay (agent/defense_controller.py): tap LEFT_SHOULDER to "
                          "switch player when the radar marker is far from the ball, plus an "
                          "anti-stuck escape after --dc-stuck-silent seconds without input. "
-                         "Only adds presses; never suppresses policy output. OFF by default")
+                         "Now routed through the T-122 arbiter: equivalent to "
+                         "--rule-overlay active with defense only. OFF by default")
+    ap.add_argument("--rule-overlay", dest="rule_overlay", default="off",
+                    choices=["off", "shadow", "active"],
+                    help="T-122 arbiter (agent/rule_overlay.py): SetPiece FSM > "
+                         "DefenseController > BC, exactly one command source per "
+                         "gated tick. shadow computes + logs decisions to "
+                         "radar.jsonl but drives the pad exactly like BC; active "
+                         "lets the overlay actuate. OFF by default")
     ap.add_argument("--dc-dist-switch", type=float, default=None,
                     help="DefenseConfig.dist_switch (default = DefenseConfig default)")
     ap.add_argument("--dc-cooldown", type=float, default=None,
@@ -165,6 +179,12 @@ def main() -> int:
                     help="DefenseConfig.max_switch_per_min (default = DefenseConfig default)")
     ap.add_argument("--stage-timing", action="store_true", help="per-stage ms -> <record>/stage_timings.jsonl")
     args = ap.parse_args()
+
+    # T-122: resolved early — radar.jsonl must open for overlay decisions even
+    # without --radar-log. (mode, setpiece_enabled); --defense-controller alone
+    # maps to ("active", False) per the compat contract.
+    omode, o_setpiece = (resolve_overlay_mode(args.rule_overlay, args.defense_controller)
+                         if resolve_overlay_mode is not None else ("off", False))
 
     for _sig in ("SIGTERM", "SIGBREAK"):  # Windows: SIGTERM is rarely delivered, SIGBREAK is catchable
         try:
@@ -236,7 +256,7 @@ def main() -> int:
         if args.log_probs:
             probs_fp = (out / "probs.jsonl").open("w", encoding="utf-8")
     radar_fp = None
-    if out and args.radar_log and radar_extract is not None:
+    if out and (args.radar_log or omode != "off") and radar_extract is not None:
         radar_fp = (out / "radar.jsonl").open("w", encoding="utf-8")
         (out / "meta.json").write_text(json.dumps({
             "schema_version": 2,
@@ -257,6 +277,7 @@ def main() -> int:
             "stick_ema": args.stick_ema,
             "btn_min_hold": args.btn_min_hold,
             "radar_log": bool(radar_fp),
+            "rule_overlay": omode,
             "gate": {"green_frac_min": 0.45, "dark_max": 0.12, "white_max": 0.05},
             "argv": sys.argv[1:],
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -268,14 +289,19 @@ def main() -> int:
     if args.phase_skip and PhaseSkipper is not None and not args.dry_run:
         skipper = PhaseSkipper(log_dir=(out / "phases") if out else None)
 
-    # Defense overlay (job kb5): decides when to tap LEFT_SHOULDER from radar geometry.
-    # Constructed only when --defense-controller is passed; every tunable falls back to
-    # DefenseConfig's defaults. The press history it needs lives inside the core.
-    dc = None
+    # Rule-overlay arbiter (T-122): SetPiece FSM > DefenseController > BC — exactly
+    # one command source actuates per gated tick. --defense-controller alone maps to
+    # active mode with the defense controller only (omode/o_setpiece resolved above).
+    # The press history lives inside the core; the PlayCore(dc=...) merge path stays
+    # for golden_replay of pre-T-122 records — the shell no longer uses it.
     dc_fp = None
-    if args.defense_controller:
-        if DefenseController is None or radar_extract is None:
-            print("[pad] --defense-controller unavailable (import failed) -> off", flush=True)
+    overlay = None
+    if omode != "off":
+        if (RuleOverlay is None or DefenseController is None
+                or radar_extract is None):
+            print("[pad] --rule-overlay/--defense-controller unavailable "
+                  "(import failed) -> off", flush=True)
+            omode = "off"
         else:
             dcfg = DefenseConfig()
             for _f, _a in (("dist_switch", "dc_dist_switch"), ("cooldown_s", "dc_cooldown"),
@@ -284,12 +310,22 @@ def main() -> int:
                 _v = getattr(args, _a)
                 if _v is not None:
                     setattr(dcfg, _f, _v)
-            dc = DefenseController(dcfg)
-            if out:
+            oset = (SetPieceController()
+                    if o_setpiece and SetPieceController is not None else None)
+            overlay = RuleOverlay(defense=DefenseController(dcfg), setpiece=oset,
+                                  cfg=OverlayConfig(mode=omode))
+            if out and args.defense_controller:
+                # compat: dc_log.jsonl keeps the decide() schema, fed from the
+                # defense decision embedded in each arbitration row.
                 dc_fp = (out / "dc_log.jsonl").open("w", encoding="utf-8")
-            print(f"[pad] defense-controller ON dist_switch={dcfg.dist_switch} "
-                  f"cooldown={dcfg.cooldown_s}s stuck_silent={dcfg.stuck_silent_s}s "
-                  f"stuck_dist={dcfg.stuck_dist} max/min={dcfg.max_switch_per_min}", flush=True)
+            print(f"[pad] rule-overlay {omode} defense=ON "
+                  f"setpiece={'ON' if oset else 'off'} "
+                  f"age<={overlay.cfg.radar_max_age_ms:.0f}ms "
+                  f"cap={overlay.cfg.max_actions}/{overlay.cfg.action_window_s}s "
+                  f"lb_gap={overlay.cfg.lb_min_gap_s}s", flush=True)
+            if out is None:
+                print("[pad] note: no --record dir — overlay decisions are "
+                      "computed but not persisted", flush=True)
 
     # Functional core (FC-P0): the whole probs+radar+clock -> pad-command decision.
     # Pure — no I/O — so agent/golden_replay.py can replay recorded runs through
@@ -297,7 +333,7 @@ def main() -> int:
     core = PlayCore(CoreConfig(
         thresh=thresh, button_threshold=args.button_threshold,
         stick_threshold=args.stick_threshold, stick_ema=args.stick_ema,
-        btn_min_hold=args.btn_min_hold), dc=dc)
+        btn_min_hold=args.btn_min_hold), overlay=overlay)
 
     t0 = time.perf_counter()
     paused_fg = False
@@ -305,7 +341,8 @@ def main() -> int:
     hud_idx = 0
     hud_next = 0.0
     lat: list[float] = []
-    stats = {"buttons": 0, "stick_on": 0, "pitch": 0, "skipped": 0, "cap_invalid": 0, "held": 0}
+    stats = {"buttons": 0, "stick_on": 0, "pitch": 0, "skipped": 0, "cap_invalid": 0,
+             "held": 0, "overlay_applied": 0, "overlay_suppressed": 0}
     # Smoothing/commitment state (stick EMA + per-button hold) lives inside the
     # core and is reset via core.reset() whenever input pauses.
     stop_file = (out / ".stop") if out else None
@@ -392,21 +429,30 @@ def main() -> int:
             st.tick("inference")
 
             lx_raw, ly_raw = float(ax[0]), float(ax[1])
-            # Radar extract runs here (not further down) when the defense overlay needs it;
+            # Radar extract runs here (not further down) when a rule layer needs it;
             # the radar.jsonl writer below reuses rr so the crop is only processed once.
             rr = None
-            if radar_extract is not None and (radar_fp is not None or dc is not None):
+            rr_age = None
+            if radar_extract is not None and (radar_fp is not None or overlay is not None):
+                _rr_t = time.perf_counter()
                 rr = radar_extract(frame)
+                rr_age = (time.perf_counter() - _rr_t) * 1000.0
             st.tick("radar")
-            # Functional core: thresholds -> min-hold -> stick EMA/deadzone -> DC overlay.
+            # Functional core: thresholds -> min-hold -> stick EMA/deadzone -> rule overlay.
             # Same decision the old inline block made; pure so golden_replay can drive it.
             now_dc = time.perf_counter() - t0
-            cmd = core.step(probs, lx_raw, ly_raw, now_dc, radar_state=rr)
+            cmd = core.step(probs, lx_raw, ly_raw, now_dc, radar_state=rr,
+                            radar_age_ms=rr_age)
             pressed, held = cmd.buttons, cmd.held
             lt, rt, lx, ly = cmd.lt, cmd.rt, cmd.lx, cmd.ly
             if dc_fp is not None:
-                dc_fp.write(json.dumps({"i": frames + 1, "t": round(now_dc, 3), **cmd.dc}) + "\n")
-                dc_fp.flush()
+                _d = cmd.dc if cmd.dc is not None else (cmd.overlay or {}).get("defense")
+                if _d is not None:
+                    dc_fp.write(json.dumps({"i": frames + 1, "t": round(now_dc, 3), **_d}) + "\n")
+                    dc_fp.flush()
+            if cmd.overlay is not None:
+                stats["overlay_applied"] += 1 if cmd.overlay["applied"] else 0
+                stats["overlay_suppressed"] += 1 if cmd.overlay["suppressed"] else 0
 
             if not args.dry_run:
                 pad.reset()
@@ -422,9 +468,15 @@ def main() -> int:
             stats["stick_on"] += 1 if (lx or ly) else 0
             stats["held"] += len(held)
             frames += 1
-            if radar_fp is not None:
+            if radar_fp is not None and args.radar_log:
                 radar_fp.write(json.dumps({"i": frames, "t": round(time.perf_counter() - t0, 3),
                                            "ok": rr["ok"], "n": rr["n"], "blobs": rr["blobs"]}) + "\n")
+                radar_fp.flush()
+            if radar_fp is not None and cmd.overlay is not None:
+                # T-122: one arbitration row per gated tick, same i/t as the blob
+                # row above so the two join 1:1 in radar.jsonl.
+                radar_fp.write(json.dumps({"i": frames, "t": round(time.perf_counter() - t0, 3),
+                                           **cmd.overlay}) + "\n")
                 radar_fp.flush()
             if out and args.hud_every > 0 and time.perf_counter() - t0 >= hud_next:
                 h, w = frame.shape[:2]
@@ -489,6 +541,9 @@ def main() -> int:
                "latency_ms_p50": round(float(np.percentile(lat, 50)), 1) if lat else None,
                "latency_ms_p95": round(float(np.percentile(lat, 95)), 1) if lat else None,
                "dry_run": args.dry_run, "policy": args.policy,
+               "rule_overlay": omode,
+               "overlay_applied_ticks": stats["overlay_applied"],
+               "overlay_suppressed_ticks": stats["overlay_suppressed"],
                "policy_sha256": policy_sha, "thresholds_source": thr_source,
                "phase_skips": (skipper.presses if skipper else 0),
                "cap_invalid_frames": stats["cap_invalid"],

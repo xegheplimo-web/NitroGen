@@ -31,6 +31,8 @@ sources:
   human_correction: 1.0   # takeover/correction sessions (dataset_qa vocab)
   overlay_observed: 0.8   # GPT item 4 band 0.7-0.9 for aligned overlay labels
   handcam_licensed: 0.3   # GPT item 4: licensed Group B, may rise to 0.5 max
+  keyboard_mapped: 0.9    # owner keyboard session -> Xbox tokens (buttons exact,
+                          # stick is 8-direction quantised: coarse but true sign)
 
 aliases:
   HUMAN: human_demo                 # record_pad/dataset_qa default tag
@@ -41,6 +43,8 @@ aliases:
   overlay_observed: overlay_observed
   observed_overlay: overlay_observed  # upstream PADLAB spelling
   handcam_licensed: handcam_licensed
+  keyboard_mapped: keyboard_mapped
+  KBD: keyboard_mapped
   synthetic_test: synthetic_test    # unlisted -> weight 0 -> excluded anyway
 
 # Per-button class weights w_j (all default 1.0; override per token here).

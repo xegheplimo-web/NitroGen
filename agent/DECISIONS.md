@@ -1043,3 +1043,4 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
   QA gate exit-4). Commands in docs/PILOT_RUNBOOK.md.
 - Resume condition: Sếp finishes pilot sessions; then T-110 GPU campaign runs (session1 train,
   kb2 val, hold-once holdout), benchmark vs champion, promotion per Unified Policy §6.
+| D-52 | 02/11 | Sếp strategy shift (GPT co-drafted paste): HUMAN pilot 5-8 sessions KHÔNG còn là blocker; ưu tiên tối đa pipeline video→controller-labels tự động; IDM v1 + accuracy QA gate (button_acc>=0.80, macroF1>=0.50, abstain_precision>=0.85) TRƯỚC khi dùng pseudo-label đại trà; idm_inferred weight mặc định 0, promotion thủ công qua gate; quyền Group B/C giữ nguyên weight=0 cho không quyền; HUMAN pilot chỉ còn options tự nguyện | docs PILOT_RUNBOOK status downgrade; T-119 card |

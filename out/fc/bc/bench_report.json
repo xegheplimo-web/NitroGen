@@ -1,0 +1,671 @@
+{
+  "kind": "bench_report",
+  "schema_version": 1,
+  "created_by": "agent.compare_bench (T-110)",
+  "generated": "2026-11-02T11:38:16",
+  "inputs": {
+    "manifest": "E:\\NitroGen-main\\data\\manifests\\train_manifest_20261102.json",
+    "manifest_sha256": "c434da7b3ca95237598b24574dda0a913f4c59dc8b923f03d649150768d8ba0d",
+    "eval_source": "manifest",
+    "eval_rows": [
+      {
+        "session_id": "run_20261101_humandemo1_kb2",
+        "dir": "E:\\NitroGen-main\\out\\fc\\dataset\\run_20261101_humandemo1_kb2",
+        "cache": "data\\feature_cache\\human\\run_20261101_humandemo1_kb2.npz",
+        "row_start": 0,
+        "row_end": 17371
+      }
+    ],
+    "cache_sha256": {
+      "run_20261101_humandemo1_kb2": "3cc68472f333029936f66a07e5aafea2eaa74f4ec66cc388b80e6c5eb41fe24e"
+    },
+    "champion": {
+      "ckpt": "out/fc/bc/policy_s3.pt",
+      "sha256": "9557da8697ff15db91aa2ab68dfb24547465d6c037c8b1914c3aa6a174a72410"
+    },
+    "gru": [
+      {
+        "ckpt": "out\\fc\\bc\\gru_w32_s42.ts.pt",
+        "meta": "out\\fc\\bc\\gru_w32_s42.ts.json",
+        "sha256": "62fb9202bd14383538654f95c6273b12f1717a4b810e357c2e602ef006890b0f",
+        "seed": null
+      },
+      {
+        "ckpt": "out\\fc\\bc\\gru_w32_s123.ts.pt",
+        "meta": "out\\fc\\bc\\gru_w32_s123.ts.json",
+        "sha256": "e9710079a47861282be7d325062900f65a05d237fa6c703b2376c773afb7e1f8",
+        "seed": null
+      },
+      {
+        "ckpt": "out\\fc\\bc\\gru_w32_s2026.ts.pt",
+        "meta": "out\\fc\\bc\\gru_w32_s2026.ts.json",
+        "sha256": "473f06a5cb8bfc30afc8a46b83e4a547bdc030ff41b9fe76fe97a7de4fef2340",
+        "seed": null
+      },
+      {
+        "ckpt": "out\\fc\\bc\\gru_w16_s42.ts.pt",
+        "meta": "out\\fc\\bc\\gru_w16_s42.ts.json",
+        "sha256": "d5e5cf8cb1144930f85a7f775826bbd92e049672e72e0fccd778fc038fbbb3a6",
+        "seed": null
+      }
+    ],
+    "skill_tags": null,
+    "thresholds": {
+      "button_acc": 0.94,
+      "macro_f1": 0.75,
+      "stick_mae_controlled": 0.15,
+      "max_skill_drop": 0.02
+    },
+    "metric_conventions": {
+      "macro_f1_min_support": 20,
+      "stick_eps": 0.15,
+      "event_gap_s": 0.0,
+      "window": 32,
+      "device": "cuda"
+    }
+  },
+  "results": {
+    "champion": {
+      "frames": 17371,
+      "button_acc": 0.9507,
+      "macro_f1": 0.1698,
+      "per_button": {
+        "EAST": {
+          "precision": 0.52,
+          "recall": 0.652,
+          "f1": 0.578,
+          "support": 4498
+        },
+        "LEFT_TRIGGER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 12
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 32
+        },
+        "RIGHT_SHOULDER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 3259
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.557,
+          "recall": 0.02,
+          "f1": 0.039,
+          "support": 4647
+        },
+        "SOUTH": {
+          "precision": 0.115,
+          "recall": 0.561,
+          "f1": 0.191,
+          "support": 1150
+        },
+        "WEST": {
+          "precision": 0.139,
+          "recall": 0.435,
+          "f1": 0.211,
+          "support": 23
+        }
+      },
+      "event_per_button": {
+        "EAST": {
+          "precision": 0.532,
+          "recall": 0.77,
+          "true_events": 100,
+          "pred_events": 592
+        },
+        "LEFT_TRIGGER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 3,
+          "pred_events": 0
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "true_events": 12,
+          "pred_events": 64
+        },
+        "RIGHT_SHOULDER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "true_events": 484,
+          "pred_events": 2
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.582,
+          "recall": 0.143,
+          "true_events": 98,
+          "pred_events": 55
+        },
+        "SOUTH": {
+          "precision": 0.416,
+          "recall": 0.58,
+          "true_events": 521,
+          "pred_events": 510
+        },
+        "WEST": {
+          "precision": 0.333,
+          "recall": 0.125,
+          "true_events": 8,
+          "pred_events": 3
+        }
+      },
+      "exact_action_match": 0.0974,
+      "stick_mae": 0.3378,
+      "stick_mae_controlled": 0.7312,
+      "controlled_frames_ratio": 0.2736,
+      "window_exact_match": 0.0152,
+      "windows": 17340,
+      "predicted_south_spam_rate": 0.3219,
+      "predicted_rt_spam_rate": 0.0096,
+      "predicted_idle_ratio": 0.1027,
+      "name": "champion",
+      "ckpt": "out/fc/bc/policy_s3.pt",
+      "model": "per-frame ResNet-18 BC (stack-N)"
+    },
+    "gru_w32_s42.ts": {
+      "frames": 17371,
+      "button_acc": 0.9608,
+      "macro_f1": 0.1102,
+      "per_button": {
+        "EAST": {
+          "precision": 0.532,
+          "recall": 0.49,
+          "f1": 0.51,
+          "support": 4498
+        },
+        "LEFT_TRIGGER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 12
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 32
+        },
+        "RIGHT_SHOULDER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 3259
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.62,
+          "recall": 0.012,
+          "f1": 0.024,
+          "support": 4647
+        },
+        "SOUTH": {
+          "precision": 0.121,
+          "recall": 0.134,
+          "f1": 0.127,
+          "support": 1150
+        },
+        "WEST": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 23
+        }
+      },
+      "event_per_button": {
+        "EAST": {
+          "precision": 0.607,
+          "recall": 0.64,
+          "true_events": 100,
+          "pred_events": 290
+        },
+        "LEFT_TRIGGER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 3,
+          "pred_events": 0
+        },
+        "NORTH": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 12,
+          "pred_events": 0
+        },
+        "RIGHT_SHOULDER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 484,
+          "pred_events": 0
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.76,
+          "recall": 0.082,
+          "true_events": 98,
+          "pred_events": 25
+        },
+        "SOUTH": {
+          "precision": 0.221,
+          "recall": 0.177,
+          "true_events": 521,
+          "pred_events": 402
+        },
+        "WEST": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 8,
+          "pred_events": 0
+        }
+      },
+      "exact_action_match": 0.364,
+      "stick_mae": 0.3408,
+      "stick_mae_controlled": 0.7601,
+      "controlled_frames_ratio": 0.2736,
+      "window_exact_match": 0.2588,
+      "windows": 17340,
+      "predicted_south_spam_rate": 0.0736,
+      "predicted_rt_spam_rate": 0.0053,
+      "predicted_idle_ratio": 0.3652,
+      "name": "gru_w32_s42.ts",
+      "ckpt": "out\\fc\\bc\\gru_w32_s42.ts.pt",
+      "model": "GRU-BC",
+      "seed": null,
+      "feature_layout": "emb+radar",
+      "window_trained": null,
+      "skill_drops": null,
+      "verdict": {
+        "offline_gate": "FAIL",
+        "failed": [
+          "macro_f1",
+          "stick_mae_controlled"
+        ],
+        "thresholds": {
+          "button_acc": 0.94,
+          "macro_f1": 0.75,
+          "stick_mae_controlled": 0.15,
+          "max_skill_drop": 0.02
+        },
+        "note": "offline gate only -- holdout + closed-loop + switch + set-piece criteria still apply before any promotion"
+      }
+    },
+    "gru_w32_s123.ts": {
+      "frames": 17371,
+      "button_acc": 0.9629,
+      "macro_f1": 0.1122,
+      "per_button": {
+        "EAST": {
+          "precision": 0.546,
+          "recall": 0.61,
+          "f1": 0.576,
+          "support": 4498
+        },
+        "LEFT_TRIGGER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 12
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 32
+        },
+        "RIGHT_SHOULDER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 3259
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.342,
+          "recall": 0.003,
+          "f1": 0.006,
+          "support": 4647
+        },
+        "SOUTH": {
+          "precision": 0.146,
+          "recall": 0.066,
+          "f1": 0.091,
+          "support": 1150
+        },
+        "WEST": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 23
+        }
+      },
+      "event_per_button": {
+        "EAST": {
+          "precision": 0.606,
+          "recall": 0.63,
+          "true_events": 100,
+          "pred_events": 246
+        },
+        "LEFT_TRIGGER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 3,
+          "pred_events": 0
+        },
+        "NORTH": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 12,
+          "pred_events": 0
+        },
+        "RIGHT_SHOULDER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 484,
+          "pred_events": 0
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.636,
+          "recall": 0.051,
+          "true_events": 98,
+          "pred_events": 11
+        },
+        "SOUTH": {
+          "precision": 0.218,
+          "recall": 0.094,
+          "true_events": 521,
+          "pred_events": 243
+        },
+        "WEST": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 8,
+          "pred_events": 0
+        }
+      },
+      "exact_action_match": 0.3945,
+      "stick_mae": 0.3264,
+      "stick_mae_controlled": 0.7456,
+      "controlled_frames_ratio": 0.2736,
+      "window_exact_match": 0.2845,
+      "windows": 17340,
+      "predicted_south_spam_rate": 0.03,
+      "predicted_rt_spam_rate": 0.0022,
+      "predicted_idle_ratio": 0.3947,
+      "name": "gru_w32_s123.ts",
+      "ckpt": "out\\fc\\bc\\gru_w32_s123.ts.pt",
+      "model": "GRU-BC",
+      "seed": null,
+      "feature_layout": "emb+radar",
+      "window_trained": null,
+      "skill_drops": null,
+      "verdict": {
+        "offline_gate": "FAIL",
+        "failed": [
+          "macro_f1",
+          "stick_mae_controlled"
+        ],
+        "thresholds": {
+          "button_acc": 0.94,
+          "macro_f1": 0.75,
+          "stick_mae_controlled": 0.15,
+          "max_skill_drop": 0.02
+        },
+        "note": "offline gate only -- holdout + closed-loop + switch + set-piece criteria still apply before any promotion"
+      }
+    },
+    "gru_w32_s2026.ts": {
+      "frames": 17371,
+      "button_acc": 0.9626,
+      "macro_f1": 0.0978,
+      "per_button": {
+        "EAST": {
+          "precision": 0.552,
+          "recall": 0.375,
+          "f1": 0.447,
+          "support": 4498
+        },
+        "LEFT_TRIGGER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 12
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 32
+        },
+        "RIGHT_SHOULDER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 3259
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.707,
+          "recall": 0.024,
+          "f1": 0.046,
+          "support": 4647
+        },
+        "SOUTH": {
+          "precision": 0.151,
+          "recall": 0.068,
+          "f1": 0.094,
+          "support": 1150
+        },
+        "WEST": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 23
+        }
+      },
+      "event_per_button": {
+        "EAST": {
+          "precision": 0.573,
+          "recall": 0.58,
+          "true_events": 100,
+          "pred_events": 293
+        },
+        "LEFT_TRIGGER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 3,
+          "pred_events": 0
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "true_events": 12,
+          "pred_events": 9
+        },
+        "RIGHT_SHOULDER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 484,
+          "pred_events": 0
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.825,
+          "recall": 0.133,
+          "true_events": 98,
+          "pred_events": 40
+        },
+        "SOUTH": {
+          "precision": 0.216,
+          "recall": 0.102,
+          "true_events": 521,
+          "pred_events": 236
+        },
+        "WEST": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 8,
+          "pred_events": 0
+        }
+      },
+      "exact_action_match": 0.378,
+      "stick_mae": 0.3643,
+      "stick_mae_controlled": 0.7801,
+      "controlled_frames_ratio": 0.2736,
+      "window_exact_match": 0.2723,
+      "windows": 17340,
+      "predicted_south_spam_rate": 0.0296,
+      "predicted_rt_spam_rate": 0.009,
+      "predicted_idle_ratio": 0.3721,
+      "name": "gru_w32_s2026.ts",
+      "ckpt": "out\\fc\\bc\\gru_w32_s2026.ts.pt",
+      "model": "GRU-BC",
+      "seed": null,
+      "feature_layout": "emb+radar",
+      "window_trained": null,
+      "skill_drops": null,
+      "verdict": {
+        "offline_gate": "FAIL",
+        "failed": [
+          "macro_f1",
+          "stick_mae_controlled"
+        ],
+        "thresholds": {
+          "button_acc": 0.94,
+          "macro_f1": 0.75,
+          "stick_mae_controlled": 0.15,
+          "max_skill_drop": 0.02
+        },
+        "note": "offline gate only -- holdout + closed-loop + switch + set-piece criteria still apply before any promotion"
+      }
+    },
+    "gru_w16_s42.ts": {
+      "frames": 17371,
+      "button_acc": 0.9618,
+      "macro_f1": 0.1075,
+      "per_button": {
+        "EAST": {
+          "precision": 0.534,
+          "recall": 0.452,
+          "f1": 0.49,
+          "support": 4498
+        },
+        "LEFT_TRIGGER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 12
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 32
+        },
+        "RIGHT_SHOULDER": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 3259
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.624,
+          "recall": 0.021,
+          "f1": 0.041,
+          "support": 4647
+        },
+        "SOUTH": {
+          "precision": 0.135,
+          "recall": 0.098,
+          "f1": 0.114,
+          "support": 1150
+        },
+        "WEST": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 23
+        }
+      },
+      "event_per_button": {
+        "EAST": {
+          "precision": 0.577,
+          "recall": 0.61,
+          "true_events": 100,
+          "pred_events": 286
+        },
+        "LEFT_TRIGGER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 3,
+          "pred_events": 0
+        },
+        "NORTH": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "true_events": 12,
+          "pred_events": 5
+        },
+        "RIGHT_SHOULDER": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 484,
+          "pred_events": 0
+        },
+        "RIGHT_TRIGGER": {
+          "precision": 0.794,
+          "recall": 0.133,
+          "true_events": 98,
+          "pred_events": 34
+        },
+        "SOUTH": {
+          "precision": 0.222,
+          "recall": 0.146,
+          "true_events": 521,
+          "pred_events": 333
+        },
+        "WEST": {
+          "precision": null,
+          "recall": 0.0,
+          "true_events": 8,
+          "pred_events": 0
+        }
+      },
+      "exact_action_match": 0.1143,
+      "stick_mae": 0.4237,
+      "stick_mae_controlled": 0.797,
+      "controlled_frames_ratio": 0.2736,
+      "window_exact_match": 0.0446,
+      "windows": 17340,
+      "predicted_south_spam_rate": 0.0482,
+      "predicted_rt_spam_rate": 0.009,
+      "predicted_idle_ratio": 0.1085,
+      "name": "gru_w16_s42.ts",
+      "ckpt": "out\\fc\\bc\\gru_w16_s42.ts.pt",
+      "model": "GRU-BC",
+      "seed": null,
+      "feature_layout": "emb+radar",
+      "window_trained": null,
+      "skill_drops": null,
+      "verdict": {
+        "offline_gate": "FAIL",
+        "failed": [
+          "macro_f1",
+          "stick_mae_controlled"
+        ],
+        "thresholds": {
+          "button_acc": 0.94,
+          "macro_f1": 0.75,
+          "stick_mae_controlled": 0.15,
+          "max_skill_drop": 0.02
+        },
+        "note": "offline gate only -- holdout + closed-loop + switch + set-piece criteria still apply before any promotion"
+      }
+    }
+  },
+  "notes": [
+    "identical eval rows/labels/metrics for both benchmarks",
+    "holdout sessions are never inputs (guard_holdout)",
+    "offline_gate is documentation, not promotion: the locked holdout runs once after candidate selection, then closed-loop / switch / set-piece gates apply"
+  ]
+}

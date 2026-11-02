@@ -1,0 +1,105 @@
+usage: python -m agent.train_gru [-h] [--manifest MANIFEST] [--root ROOT]
+                                 [--cache-dir CACHE_DIR] [--encoder ENCODER]
+                                 [--reuse-cache] [--no-reuse-cache]
+                                 [--cache-batch CACHE_BATCH]
+                                 [--split {manifest,gap}]
+                                 [--gap-frac GAP_FRAC] [--gap-s GAP_S]
+                                 [--gap-anchor {middle,tail}]
+                                 [--gap-val-session GAP_VAL_SESSION]
+                                 [--max-gap-s MAX_GAP_S]
+                                 [--features {emb+radar,emb,radar}]
+                                 [--window WINDOW] [--hidden HIDDEN]
+                                 [--layers LAYERS] [--batch BATCH]
+                                 [--epochs EPOCHS] [--patience PATIENCE]
+                                 [--lr LR] [--clip CLIP] [--seed SEED]
+                                 [--source-weights SOURCE_WEIGHTS]
+                                 [--no-op-weight NO_OP_WEIGHT]
+                                 [--rare-rate RARE_RATE]
+                                 [--oversample OVERSAMPLE] [--amp] [--no-amp]
+                                 [--workers WORKERS] [--device DEVICE]
+                                 [--out OUT] [--resume RESUME]
+python -m agent.train_gru: error: unrecognized arguments: --masked-loss
+usage: python -m agent.train_gru [-h] [--manifest MANIFEST] [--root ROOT]
+                                 [--cache-dir CACHE_DIR] [--encoder ENCODER]
+                                 [--reuse-cache] [--no-reuse-cache]
+                                 [--cache-batch CACHE_BATCH]
+                                 [--split {manifest,gap}]
+                                 [--gap-frac GAP_FRAC] [--gap-s GAP_S]
+                                 [--gap-anchor {middle,tail}]
+                                 [--gap-val-session GAP_VAL_SESSION]
+                                 [--max-gap-s MAX_GAP_S]
+                                 [--features {emb+radar,emb,radar}]
+                                 [--window WINDOW] [--hidden HIDDEN]
+                                 [--layers LAYERS] [--batch BATCH]
+                                 [--epochs EPOCHS] [--patience PATIENCE]
+                                 [--lr LR] [--clip CLIP] [--seed SEED]
+                                 [--source-weights SOURCE_WEIGHTS]
+                                 [--no-op-weight NO_OP_WEIGHT]
+                                 [--rare-rate RARE_RATE]
+                                 [--oversample OVERSAMPLE] [--amp] [--no-amp]
+                                 [--workers WORKERS] [--device DEVICE]
+                                 [--out OUT] [--resume RESUME]
+python -m agent.train_gru: error: unrecognized arguments: --masked-loss
+usage: python -m agent.train_gru [-h] [--manifest MANIFEST] [--root ROOT]
+                                 [--cache-dir CACHE_DIR] [--encoder ENCODER]
+                                 [--reuse-cache] [--no-reuse-cache]
+                                 [--cache-batch CACHE_BATCH]
+                                 [--split {manifest,gap}]
+                                 [--gap-frac GAP_FRAC] [--gap-s GAP_S]
+                                 [--gap-anchor {middle,tail}]
+                                 [--gap-val-session GAP_VAL_SESSION]
+                                 [--max-gap-s MAX_GAP_S]
+                                 [--features {emb+radar,emb,radar}]
+                                 [--window WINDOW] [--hidden HIDDEN]
+                                 [--layers LAYERS] [--batch BATCH]
+                                 [--epochs EPOCHS] [--patience PATIENCE]
+                                 [--lr LR] [--clip CLIP] [--seed SEED]
+                                 [--source-weights SOURCE_WEIGHTS]
+                                 [--no-op-weight NO_OP_WEIGHT]
+                                 [--rare-rate RARE_RATE]
+                                 [--oversample OVERSAMPLE] [--amp] [--no-amp]
+                                 [--workers WORKERS] [--device DEVICE]
+                                 [--out OUT] [--resume RESUME]
+python -m agent.train_gru: error: unrecognized arguments: --masked-loss
+[cache] session1                             REUSED E:\NitroGen-main\data\feature_cache\human\session1.npz
+[cache] run_20261101_humandemo1_kb2          REUSED E:\NitroGen-main\data\feature_cache\human\run_20261101_humandemo1_kb2.npz
+[data] layout=emb+radar F=538 sessions=2 train_rows=10597 val_rows=17371
+[contract] session1                             mode=labels     src={'human_demo': 10597} excluded=0 defaulted=0 obs_b=1.000 obs_a=0.380
+[contract] run_20261101_humandemo1_kb2          mode=labels     src={'human_demo': 17371} excluded=0 defaulted=0 obs_b=1.000 obs_a=1.000
+[data] windows=10504 oversampled=11812 rare_windows=654 rare_buttons=[10, 14, 18, 20] noop_w=0.35 excluded_rows=0
+{"epoch": 1, "train_loss": 0.0984, "val_loss": 0.2426, "val_button_acc": 0.9569, "seconds": 2.4}
+{"epoch": 2, "train_loss": 0.0383, "val_loss": 0.2677, "val_button_acc": 0.9606, "seconds": 2.3}
+{"epoch": 3, "train_loss": 0.0286, "val_loss": 0.2817, "val_button_acc": 0.9614, "seconds": 2.2}
+{"epoch": 4, "train_loss": 0.0234, "val_loss": 0.3084, "val_button_acc": 0.9596, "seconds": 2.1}
+{"epoch": 5, "train_loss": 0.0196, "val_loss": 0.3087, "val_button_acc": 0.9616, "seconds": 2.3}
+{"epoch": 6, "train_loss": 0.0165, "val_loss": 0.3296, "val_button_acc": 0.9612, "seconds": 2.0}
+[stop] no val improvement for 5 epochs (best 0.2426)
+[done] out\fc\bc\gru_w32_s42_m epochs=6 best_val=0.2426
+[cache] session1                             REUSED E:\NitroGen-main\data\feature_cache\human\session1.npz
+[cache] run_20261101_humandemo1_kb2          REUSED E:\NitroGen-main\data\feature_cache\human\run_20261101_humandemo1_kb2.npz
+[data] layout=emb+radar F=538 sessions=2 train_rows=10597 val_rows=17371
+[contract] session1                             mode=labels     src={'human_demo': 10597} excluded=0 defaulted=0 obs_b=1.000 obs_a=0.380
+[contract] run_20261101_humandemo1_kb2          mode=labels     src={'human_demo': 17371} excluded=0 defaulted=0 obs_b=1.000 obs_a=1.000
+[data] windows=10504 oversampled=11812 rare_windows=654 rare_buttons=[10, 14, 18, 20] noop_w=0.35 excluded_rows=0
+{"epoch": 1, "train_loss": 0.0993, "val_loss": 0.2299, "val_button_acc": 0.9606, "seconds": 2.5}
+{"epoch": 2, "train_loss": 0.0372, "val_loss": 0.2686, "val_button_acc": 0.9592, "seconds": 2.1}
+{"epoch": 3, "train_loss": 0.0281, "val_loss": 0.2945, "val_button_acc": 0.9609, "seconds": 2.1}
+{"epoch": 4, "train_loss": 0.0224, "val_loss": 0.3189, "val_button_acc": 0.9591, "seconds": 2.0}
+{"epoch": 5, "train_loss": 0.019, "val_loss": 0.3258, "val_button_acc": 0.9608, "seconds": 2.1}
+{"epoch": 6, "train_loss": 0.0163, "val_loss": 0.3386, "val_button_acc": 0.9617, "seconds": 2.3}
+[stop] no val improvement for 5 epochs (best 0.2299)
+[done] out\fc\bc\gru_w32_s123_m epochs=6 best_val=0.2299
+[cache] session1                             REUSED E:\NitroGen-main\data\feature_cache\human\session1.npz
+[cache] run_20261101_humandemo1_kb2          REUSED E:\NitroGen-main\data\feature_cache\human\run_20261101_humandemo1_kb2.npz
+[data] layout=emb+radar F=538 sessions=2 train_rows=10597 val_rows=17371
+[contract] session1                             mode=labels     src={'human_demo': 10597} excluded=0 defaulted=0 obs_b=1.000 obs_a=0.380
+[contract] run_20261101_humandemo1_kb2          mode=labels     src={'human_demo': 17371} excluded=0 defaulted=0 obs_b=1.000 obs_a=1.000
+[data] windows=10504 oversampled=11812 rare_windows=654 rare_buttons=[10, 14, 18, 20] noop_w=0.35 excluded_rows=0
+{"epoch": 1, "train_loss": 0.0997, "val_loss": 0.2281, "val_button_acc": 0.9589, "seconds": 2.3}
+{"epoch": 2, "train_loss": 0.0379, "val_loss": 0.257, "val_button_acc": 0.9611, "seconds": 2.4}
+{"epoch": 3, "train_loss": 0.029, "val_loss": 0.2917, "val_button_acc": 0.9573, "seconds": 2.1}
+{"epoch": 4, "train_loss": 0.0247, "val_loss": 0.3045, "val_button_acc": 0.9595, "seconds": 2.4}
+{"epoch": 5, "train_loss": 0.0204, "val_loss": 0.3236, "val_button_acc": 0.9622, "seconds": 2.0}
+{"epoch": 6, "train_loss": 0.0166, "val_loss": 0.3282, "val_button_acc": 0.9612, "seconds": 2.2}
+[stop] no val improvement for 5 epochs (best 0.2281)
+[done] out\fc\bc\gru_w32_s2026_m epochs=6 best_val=0.2281

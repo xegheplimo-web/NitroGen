@@ -601,6 +601,9 @@ def main(argv=None) -> int:
     ap.add_argument("--max-frames", type=int, default=None)
     ap.add_argument("--force", action="store_true",
                     help="rebuild even when the cache is fresh")
+    ap.add_argument("--label-source", default=None,
+                    help="override label_source for --sessions dirs "
+                         "(e.g. keyboard_mapped); default HUMAN")
     ap.add_argument("--json", dest="json_out", default=None)
     args = ap.parse_args(argv)
 
@@ -615,7 +618,8 @@ def main(argv=None) -> int:
     targets: list[tuple[Path, str, str]] = []   # (dir, session_id, label_source)
     if args.sessions:
         for s in args.sessions:
-            targets.append((Path(s), Path(s).name, "HUMAN"))
+            targets.append((Path(s), Path(s).name,
+                            args.label_source or "HUMAN"))
     else:
         mp = Path(args.manifest) if args.manifest else _latest_manifest(root)
         if mp and mp.exists():

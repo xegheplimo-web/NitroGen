@@ -1048,3 +1048,20 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 | D-54 | 02/11 | Sếp directive (GPT co-drafted): THU THẬP dữ liệu HUMAN qua BÀN PHÍM — Sếp chơi FC Online bằng keyboard, tool ghi video+keydown/up đồng bộ → convert Xbox 360 (LS 8-dir quantized [-1,1]; unmappable → UNKNOWN+mask); label_source=keyboard_mapped ENLẠC với HUMAN/overlay; mapping đọc từ config THẬT+Sếp xác nhận trước phiên; QA gate 2–3 trận trial trước mass-run; polling-only (không LL hook), foreground-only, không đụng memory/anti-cheat; weights: keyboard buttons 0.9 / stick 0.5 (quantization); reuse pipeline | T-121 card (priority cao hơn T-119 khi lane trống) |
 | D-55 | 02/11 | KEYBOARD DATASET v1 COLLECTED (owner session 20261102_132204): recorder v3 = elevated LL-hook (keys) + DXGI/OpenCV 720p30 (video), strict game-window gating (fczf.exe pid/HWND, not title). Result: 24,645 frames, 821.5s, 30.00 fps, video-file frames == log rows; keys 2,333 real presses all paired + 1,271 auto-repeat flagged (repeat ratio 35.3%), 0 lost KeyUp. Owner-verified layout: arrows=LS; S=chuyen ngan("nha'y S la chuyen"), D=sut (D+Z khua long), W=choc khe, A=chuyen dai/xoac bong, E=giu khi cam bong = tang toc va E+D+Shift=nha'y(nhay shift) tranh bong, RShift=modifier, Space=cau thu phu. Map->tokens: S=SOUTH A=WEST D=EAST W=NORTH E=rt Z/Space=RB RShift=LT Esc=BACK Enter=START; lt axis unobserved. Dataset dataset.jsonl 24,645 rows, label_source=keyboard_mapped (weight 0.9), DATA_GATE PASS (contract/monotonic/stick-range/provenance). | tools in out/fc/kbd_trial/ (rec_v3/analyze_session/kbd_to_dataset), promote to repo in T-121 |
 | D-56 | 02/11 | KEYBOARD LANE v1 TRAINED (same protocol, val=kb2, holdout untouched): GRU win16 + session1+kbd(8,215 rows @10fps) acc 0.9564/0.9593/0.9588/0.9600 (champion 0.9507), macro-F1 0.122-0.138 (champion 0.1698), exact-action-match 0.195 best (champion 0.0974, 2x), stick MAE 0.35-0.44 (all) / 0.75-0.77 (controlled). Verdict: keyboard session trains and integrates (DATA_GATE PASS), improves exact-match and cuts SOUTH spam (0.32 -> 0.08-0.19), but macro-F1/stick gates still FAIL => bottleneck is data VOLUME + label fidelity, not pipeline. Repeatable path: scripts/kbd_session_pipeline.py <session_dir> (analyze -> convert -> frames10 -> feature_cache -> manifest -> gate). |
+
+## D-57 (03/11) — Stick head bị mù hướng: root cause VERIFIED + route sửa
+
+**Bối cảnh**: GPT verdict B1 (dual-domain/root-cause) trước khi kết luận "stick gate bất khả thi bằng bàn phím". Sếp không có tay cầm → Route B (XInput pilot) bị bỏ.
+
+**Đo trên đĩa (scripts `out/fc/kbd_trial/stick_diag.py`, `feature_stick_signal.py`, `delta_stick_signal.py`)**:
+- Nhãn stick của val kb2 cũng là 8 hướng box (±1), **không analog** → predictor 8-hướng hoàn hảo đạt MAE_ctrl **0.114**; con số 0.73–0.76 hiện tại KHÔNG phải trần lượng tử hoá.
+- GRU kbd4_s42 trên kb2: corr(lx)=+0.10, corr(ly)=+0.05, sign_acc 0.46/0.31, mean_pred_ctl ≈ 0 → head dự đoán gần như phẳng.
+- Tăng stick coef 0.5→3.0 (6×) không đổi (corr 0.09/0.03) → không phải bài toán loss weighting.
+- Linear head trên static features: MAE in-sample 0.480/0.392 (baseline 0).
+- Linear head trên **delta features** (emb delta k=1,2,4,8 + radar delta): MAE in-sample **0.235/0.181** → tín hiệu hướng nằm ở **chuyển động giữa các frame**, bị cache hiện tại ném bỏ.
+
+**Kết luận**: stick direction không nằm trong single-frame embedding; champion (0.731) và mọi GRU đều mù bẩm sinh. Gate stick chỉ đạt được nếu thêm motion features, không phải bằng thêm data bàn phím hay tăng loss.
+
+**Hành động**: card **T-124** (Devin) — `--delta-lags 1,2,4,8` trong feature_cache (schema-hash), `--stick-features delta` + controlled loss trong train_gru, acceptance corr≥0.50, MAE_ctrl≤0.25, button_acc≥0.9500. Không đụng champion/holdout/gates/mapping.
+
+**Trạng thái**: T-124 dispatched (Devin, worktree `E:/NitroGen-main-worktrees/T-124`). B3 (Sếp đá thêm trận bàn phím) = HOLD theo GPT; chỉ mở lại nếu T-124 không đạt và support cụ thể thiếu.

@@ -198,6 +198,13 @@
       "status": "todo",
       "assignee": "devin",
       "spec": "auto_train watches pad sessions only; wire scripts/kbd_session_pipeline.py output (out/fc/kbd_trial/sessions/*) into the same VALID-session detection so every owner keyboard session auto-converts+trains; no auto-promote"
+    },
+    {
+      "id": "T-124",
+      "status": "running",
+      "title": "Stick head blind: delta/motion features + controlled stick loss (T-124 card)",
+      "owner": "devin",
+      "worktree": "E:/NitroGen-main-worktrees/T-124"
     }
   ],
   "backlog": []

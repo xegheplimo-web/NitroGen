@@ -47,8 +47,21 @@ def probs_with(**on):
 
 
 def core(**kw):
-    cfg = CoreConfig(**{k: v for k, v in kw.items() if k != "dc"})
-    return PlayCore(cfg, dc=kw.get("dc"))
+    cfg = CoreConfig(**{k: v for k, v in kw.items()
+                        if k not in ("dc", "button_source")})
+    return PlayCore(cfg, dc=kw.get("dc"), button_source=kw.get("button_source"))
+
+
+class FakeSeqSource:
+    """Sequence-based button source stand-in (GruLivePolicy-shaped): a stateful
+    producer of per-tick (probs, axes) whose temporal window must drop on pause
+    — the same lifecycle hook the core gives hold/EMA via reset()."""
+
+    def __init__(self):
+        self.resets = 0
+
+    def reset(self):
+        self.resets += 1
 
 
 class FakeDC:
@@ -225,6 +238,43 @@ class TestStepDefenseOverlay(unittest.TestCase):
         out = c.step(probs_with(EAST=0.9), 0.0, 0.0, 5.0)
         self.assertIsNone(out.dc)
         self.assertIsNone(c.press_hist)
+
+
+class TestButtonSource(unittest.TestCase):
+    """T-130: the button source may be per-frame (play_bc_pad's hist+jit model,
+    the default) or sequence-based (GruLivePolicy). Prob semantics are identical
+    either way — the only core-visible difference is that a sequence source has
+    a temporal window the pause branch must drop alongside hold/EMA."""
+
+    def test_reset_propagates_to_sequence_source(self):
+        src = FakeSeqSource()
+        c = core(button_source=src)
+        c.step(probs_with(EAST=0.9), 0.0, 0.0, 1.0)
+        c.reset()
+        self.assertEqual(src.resets, 1)                 # window dropped
+        out = c.step(probs_with(), 0.0, 0.0, 1.1)
+        self.assertEqual((out.buttons, out.held), ([], []))  # hold dropped too
+
+    def test_reset_twice_propagates_each_time(self):
+        src = FakeSeqSource()
+        c = core(button_source=src)
+        c.reset()
+        c.reset()
+        self.assertEqual(src.resets, 2)
+
+    def test_default_source_is_perframe_no_hook(self):
+        c = core()                                      # button_source=None
+        self.assertIsNone(c.button_source)
+        c.step(probs_with(EAST=0.9), 0.0, 0.0, 1.0)
+        c.reset()                                       # no hook, no error
+        out = c.step(probs_with(), 0.0, 0.0, 1.1)
+        self.assertEqual((out.buttons, out.held), ([], []))
+
+    def test_probs_semantics_identical_for_sequence_source(self):
+        """probs[i] > cut drives the same decision whatever produced probs."""
+        c = core(button_source=FakeSeqSource(), thresh={"SOUTH": 0.2})
+        out = c.step(probs_with(SOUTH=0.3, EAST=0.45), 0.0, 0.0, 1.0)
+        self.assertEqual(out.buttons, ["SOUTH"])
 
 
 class TestButtonThresholdMap(unittest.TestCase):

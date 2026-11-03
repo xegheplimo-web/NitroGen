@@ -79,6 +79,9 @@ class CoreConfig:
     shot_dist: float = 0.10                      # marker->ball distance = "on the ball"
     shot_gap_s: float = 1.5                      # cooldown between assisted shots
     shot_button: str = "EAST"                    # shoot (Sếp's D on the keyboard lane)
+    sprint_assist: bool = False                  # T-134: hold RT while chasing (the
+                                                 # policy never presses it: mean 0.000)
+    sprint_button: str = "RIGHT_TRIGGER"
     shot_zone: float = 0.66                      # only shoot inside the attacking THIRD
                                                  # (half was too greedy: replay showed
                                                  # on-ball ticks at x=0.06 -> own box)
@@ -256,5 +259,19 @@ class PlayCore:
                     pressed = list(pressed) + [self.cfg.shot_button]
                     self.hold[self.cfg.shot_button] = self.cfg.btn_min_hold - 1
                     self._last_shot_s = now_s
+
+        # T-134 sprint assist: hold RT whenever the radar says we are chasing and
+        # not on the ball. Measured: policy RIGHT_TRIGGER mean 0.000 over 1,059 live
+        # frames -> the bot walked after every loose ball.
+        if (self.cfg.sprint_assist and not rt
+                and self.cfg.sprint_button not in pressed):
+            mv = (odec or {}).get("movement") or {}
+            mode = mv.get("mode")
+            mk, bl = mv.get("marker"), mv.get("ball")
+            if mode in ("attack", "defend") and mk and bl:
+                gap = math.hypot(float(bl["x"]) - float(mk["x"]),
+                                 float(bl["y"]) - float(mk["y"]))
+                if gap > self.cfg.shot_dist:
+                    rt = 255
 
         return PadCommand(pressed, held, lt, rt, lx, ly, dec, odec)

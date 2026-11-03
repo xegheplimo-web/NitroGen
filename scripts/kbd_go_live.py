@@ -96,7 +96,8 @@ def summarise(rec: Path) -> dict:
             "pitch_pct": s.get("pitch_pct"), "stick_on_pct": s.get("stick_on_pct"),
             "buttons_per_frame": s.get("mean_buttons_per_frame"),
             "button_counts": dict(buttons.most_common(8)),
-            "movement": dict(mv.most_common(6))}
+            # keys are (mode, reason) tuples -> json needs strings
+            "movement": {f"{k[0]}/{k[1]}": v for k, v in mv.most_common(6)}}
 
 
 def main() -> int:

@@ -1220,3 +1220,27 @@ một bảng trộn model rare-weight với model thường đã suýt đưa ra 
 
 **Bài học**: trước khi kết luận "bot ngu", kiểm tra (a) log `defense=off|on`, (b) phân bố `p` của từng nút,
 (c) tỉ lệ on-ball. Ba con số đó giải thích hành vi quan sát nhanh hơn mọi suy luận về model.
+
+## D-64 (03/11/2026) — Đính chính: movement CŨ chạy 55% tick (nhưng bám bóng ma), KHÔNG phải 100% idle
+
+Đọc lại `out/fc/live_20261103_gru2/radar.jsonl` (row `type=movement`, 1,059 tick):
+
+| mode/reason | tick |
+|---|---|
+| idle / no_marker | 393 |
+| defend / holding_goal_side | 288 |
+| attack / chase_ball | 182 |
+| defend / press_ball | 101 |
+| idle / no_ball | **82** |
+| defend / goal_side_intercept | 8 |
+
+⇒ Trận thật: movement **hoạt động 579/1059 = 55%** tick và chỉ 82 tick `no_ball`, vì `radar_extract(frame)` (không picker)
+trả về ứng viên bóng gần như mọi frame — nhưng **53% là vết sân tĩnh (0.16,0.54)**.
+
+Sau T-135/T-136 (picker + chỉ nhận blob sáng), phát lại chính record đó cho ra **idle 100%** (`no_ball` 599 / `no_marker` 388 /
+`no_own_side` 72). Đó là **trạng thái dự phóng của code mới**, không phải số liệu lịch sử.
+
+**Hệ quả phải nói rõ với Sếp**: bỏ bóng ma làm bot *bớt sai* nhưng cũng *bớt chủ động* — vì coverage bóng thật chỉ 15–18%.
+Muốn movement có ích thì phải có detector bóng thật (cần crop native từ 1 trận: `--radar-dump 12`).
+
+**Bài học**: không được trộn "số đo từ trận đã chạy" với "số dự phóng từ replay code mới" trong cùng một câu.

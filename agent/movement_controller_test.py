@@ -243,10 +243,22 @@ class TestDefendMode(unittest.TestCase):
         self.assertAlmostEqual(d["target"][0], 0.245, places=3)
 
     def test_never_goalwards_holds_when_ball_side(self):
-        # marker (0.30,0.5) is already between ball (0.35) and goal (0):
-        # reaching the intercept (0.245) would move TOWARD our own goal.
+        # Pressing policy: with the ball this close the controller CLOSES DOWN
+        # instead of parking (T-126 refinement). The hold path is pinned by
+        # test_hold_path_with_press_disabled below, where press is off.
         d = self.mc.decide(ball={"x": 0.35, "y": 0.5}, own=OWN_LEFT,
                            marker=[blob("marker", 0.30, 0.5)], age_ms=0.0)
+        self.assertEqual((d["mode"], d["reason"]), ("defend", "press_ball"))
+        # ball is at x=0.35, marker at 0.30 -> pressing moves AWAY from goal (x=0)
+        self.assertGreater(d["lstick"][0], 0.0)
+
+    def test_hold_path_with_press_disabled(self):
+        # marker (0.30,0.5) sits between ball (0.35) and goal (0): reaching the
+        # intercept (0.245) would move TOWARD our own goal -> hold, never
+        # goalwards. Pressing disabled to exercise the hold branch itself.
+        mc = MovementController(MovementConfig(press_radius=0.0))
+        d = mc.decide(ball={"x": 0.35, "y": 0.5}, own=OWN_LEFT,
+                      marker=[blob("marker", 0.30, 0.5)], age_ms=0.0)
         self.assertEqual((d["mode"], d["reason"]),
                          ("defend", "holding_goal_side"))
         self.assertEqual(d["lstick"], (0.0, 0.0))

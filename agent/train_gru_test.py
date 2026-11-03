@@ -512,7 +512,12 @@ class TestTrainEndToEnd(unittest.TestCase):
             m1 = tg.train(_cfg(Path(td)), _ensure_caches=_fake_ensure)
             m2 = tg.train(_cfg(Path(td)), _ensure_caches=_fake_ensure)
             self.assertEqual(m1["best_val_loss"], m2["best_val_loss"])
-            self.assertEqual(m1["history"], m2["history"])
+            # wall-clock telemetry is not part of determinism (T-124 test flaked
+            # on seconds 0.0 vs 0.1); compare the learning history only.
+            def _strip(h):
+                return [{k: v for k, v in row.items() if k != "seconds"}
+                        for row in h]
+            self.assertEqual(_strip(m1["history"]), _strip(m2["history"]))
 
     def test_resume_continues_epochs(self):
         import torch

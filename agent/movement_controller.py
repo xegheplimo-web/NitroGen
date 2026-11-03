@@ -71,6 +71,9 @@ class MovementConfig:
     behind_goal_margin: float = 0.05  # ball.x past the own-goal line -> idle
     defend_depth: float = 0.30      # intercept = ball + (goal-ball)*depth
     attack_dir: int = 0             # +1 attacks x=1, -1 attacks x=0, 0 = infer
+    attack_flip_ticks: int = 8      # consecutive contrary votes needed to flip the inferred dir
+    attack_window: int = 20         # vote window for the inferred attack direction
+    press_radius: float = 0.18      # defending: press the ball when it is this close
 
 
 def _clamp(v, lo, hi):
@@ -103,10 +106,48 @@ class MovementController:
         self._dir: tuple | None = None      # last emitted unit stick vector
         self._mode: str | None = None       # mode that vector was emitted in
         self._cos_hyst = math.cos(math.radians(self.cfg.hysteresis_deg))
+        # inferred attack direction is STABLE by design: per-tick keeper-heuristic
+        # output is noisy (measured ~25% tick-to-tick flips on real radar rounds),
+        # so the controller votes and only flips on sustained contrary evidence.
+        self._adir = int(self.cfg.attack_dir) or 0
+        self._votes: list[int] = []
+        self._disagree = 0
 
     def reset(self) -> None:
         self._dir = None
         self._mode = None
+        if not self.cfg.attack_dir:
+            self._adir = 0
+        self._votes = []
+        self._disagree = 0
+
+    def _resolve_attack_dir(self, own) -> int:
+        cfg = self.cfg
+        if cfg.attack_dir:
+            return int(cfg.attack_dir)
+        cur = _infer_attack_dir(own)
+        if cur == 0:
+            return self._adir
+        self._votes.append(cur)
+        if len(self._votes) > cfg.attack_window:
+            self._votes.pop(0)
+        if self._adir == 0:
+            # first observation wins outright: single-tick calls (tests, cold
+            # start mid-round) must still produce a usable steer; stability is
+            # enforced only for *flips*, which is where the noise lives.
+            self._adir = cur
+            self._disagree = 0
+            return self._adir
+        if cur != self._adir:
+            self._disagree += 1
+            if (self._disagree >= cfg.attack_flip_ticks
+                    and self._votes.count(cur) * 2 > len(self._votes)):
+                self._adir = cur
+                self._disagree = 0
+                self._votes = [cur]
+        else:
+            self._disagree = 0
+        return self._adir
 
     # ---------------------------------------------------------------- decide
 
@@ -150,7 +191,7 @@ class MovementController:
         if ball_xy is None:
             return idle("no_ball")
 
-        adir = int(cfg.attack_dir) or _infer_attack_dir(own)
+        adir = self._resolve_attack_dir(own)
         if adir == 0:
             return idle("no_own_side")
         goal_x = 0.0 if adir > 0 else 1.0   # defended goal mouth x
@@ -176,14 +217,19 @@ class MovementController:
             ty = _clamp(by, m, 1.0 - m)
             return self._steer("attack", tx, ty, mx, my, "chase_ball", out, mk)
 
-        # defend: goal-side intercept between ball and our goal mouth
+        # defend: press when the ball is very close, else take a goal-side
+        # intercept. The hold rule is the ORIGINAL vector test (moving to the
+        # intercept must not project positively onto the goal direction) —
+        # "covered" is not the same as "already tighter": a marker parked
+        # between the ball and the goal still has to step OUT to close down.
         gx, gy = goal_x, 0.5
+        dist_ball = math.hypot(bx - mx, by - my)
+        if dist_ball <= cfg.press_radius:
+            return self._steer("defend", bx, by, mx, my, "press_ball", out, mk)
         ix = bx + (gx - bx) * cfg.defend_depth
         iy = by + (gy - by) * cfg.defend_depth
         ix = _clamp(ix, m, 1.0 - m)
         iy = _clamp(iy, m, 1.0 - m)
-        # never goalwards: if reaching the intercept moves the marker toward
-        # our own goal it is already covering — hold the line instead.
         to_int = (ix - mx, iy - my)
         to_goal = (gx - mx, gy - my)
         if (to_int[0] * to_goal[0] + to_int[1] * to_goal[1]) > 0:

@@ -27,6 +27,15 @@ Per-frame interface:
 
 `radar_state` is the dict radar.extract() returns; ok=False rows (or None) feed
 empty blobs/ball to the controller exactly like the live loop did.
+
+Button source (T-130): `probs` is source-agnostic — the per-frame jit policy
+and the windowed GRU both emit a (21,) sigmoid vector + 2 stick axes, so the
+decision path is byte-identical either way. The one difference a sequence
+source adds is a temporal window with the same lifecycle as hold/EMA, so
+PlayCore holds an optional `button_source` handle purely to propagate reset():
+`button_source=None` (per-frame) keeps the path byte-identical; a source like
+agent/gru_live.GruLivePolicy gets its reset() invoked from every core.reset()
+call — a pause drops the GRU's row window exactly like it drops the EMA.
 """
 
 from __future__ import annotations
@@ -84,7 +93,8 @@ class PlayCore:
     per-button min-hold countdown, the stick EMA, the DC press history. reset()
     clears the two that the pause branches cleared in main() (hold + EMA)."""
 
-    def __init__(self, cfg: CoreConfig | None = None, dc=None, overlay=None):
+    def __init__(self, cfg: CoreConfig | None = None, dc=None, overlay=None,
+                 button_source=None):
         self.cfg = cfg or CoreConfig()
         # T-128: cfg.thresh is the optional per-button cut map (--thresholds /
         # --button-thresholds). Fail closed on any name outside the 21-action
@@ -96,6 +106,12 @@ class PlayCore:
             raise ValueError(f"CoreConfig.thresh has unknown action tokens: {unknown}")
         self.dc = dc
         self.overlay = overlay
+        # T-130: the object that produced this tick's probs — None for the
+        # per-frame jit policy (inference stays in the shell); a sequence
+        # source like GruLivePolicy gets reset() propagated below. The core
+        # never calls its step: probs arrive as an argument either way, so
+        # golden_replay keeps replaying records source-free.
+        self.button_source = button_source
         self.hold: dict[str, int] = {}
         self.ema_lx = self.ema_ly = 0.0
         # Press history exists only when a rule layer does (same as the live loop):
@@ -107,9 +123,14 @@ class PlayCore:
 
     def reset(self) -> None:
         """Drop smoothing/commitment state so a stale direction cannot carry
-        across a pause (unfocused / occluded / off-pitch branches)."""
+        across a pause (unfocused / occluded / off-pitch branches). A
+        sequence-based button source's temporal window goes with them —
+        post-pause ticks warm up from the resumed stream, never from
+        pre-pause rows."""
         self.ema_lx = self.ema_ly = 0.0
         self.hold.clear()
+        if self.button_source is not None:
+            self.button_source.reset()
 
     def step(self, probs, lx_raw: float, ly_raw: float, now_s: float,
              radar_state: dict | None = None,

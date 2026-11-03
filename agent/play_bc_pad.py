@@ -56,9 +56,9 @@ except Exception:  # pragma: no cover
     CaptureGuard = None
 
 try:  # radar minimap -> low-dim blob state for logging/aux supervision (research_upgrade §3)
-    from radar import extract as radar_extract
+    from radar import extract as radar_extract, BallPicker
 except Exception:  # pragma: no cover
-    radar_extract = None
+    radar_extract = BallPicker = None
 
 try:  # rule layer: LB player-switch when the radar marker sits far from the ball (job kb5)
     from defense_controller import DefenseConfig, DefenseController
@@ -80,6 +80,14 @@ try:  # functional core: probs + radar + clock -> pad command (FC-P0; pure, no I
     from play_core import CoreConfig, PlayCore
 except Exception:  # pragma: no cover
     CoreConfig = PlayCore = None
+
+try:  # T-130: windowed GRU-BC policy — the sequence-based button source (--policy-kind)
+    from gru_live import GruLivePolicy, load_gru_meta, resolve_policy_kind
+except Exception:  # pragma: no cover - module mode (`-m agent.play_bc_pad`)
+    try:
+        from agent.gru_live import GruLivePolicy, load_gru_meta, resolve_policy_kind
+    except Exception:
+        GruLivePolicy = load_gru_meta = resolve_policy_kind = None
 
 try:  # T-128: validated per-button threshold file (--button-thresholds)
     from button_thresholds import ThresholdError, load as load_bt_file
@@ -121,6 +129,22 @@ def _sha256(path: Path) -> str | None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--policy", default="out/fc/bc/policy_s3.pt")
+    ap.add_argument("--policy-kind", dest="policy_kind", default="auto",
+                    choices=["auto", "perframe", "gru"],
+                    help="T-130: which policy drives the buttons — perframe = the "
+                         "3-frame-stack jit head (policy_s3-style, the old path); gru = "
+                         "the windowed sequence policy (agent/gru_live.py). auto: a "
+                         "policy path that is a GRU export or carries a .state.pt "
+                         "sibling / gru_bc meta selects gru; otherwise perframe")
+    ap.add_argument("--gru-window", dest="gru_window", type=int, default=32,
+                    help="T-130: GRU temporal window — MUST equal the checkpoint's "
+                         "training window (its meta window is authoritative; a "
+                         "mismatch aborts before the pad). Logged at startup")
+    ap.add_argument("--encoder", default="auto",
+                    help="T-130: frozen backbone for the GRU emb block — 'auto' "
+                         "resolves the champion pointer (the feature_cache "
+                         "convention); a .pt path pins an encoder explicitly. "
+                         "Per-frame policies carry their own backbone and ignore this")
     ap.add_argument("--seconds", type=float, default=90)
     ap.add_argument("--fps", type=float, default=12.0)
     ap.add_argument("--title", default="FC ONLINE")
@@ -224,10 +248,48 @@ def main() -> int:
               f"{bt_spec.thresholds} default={bt_spec.default} "
               f"source={bt_spec.source or 'n/a'}", flush=True)
 
-    if args.seconds <= 0 and args.button_thresholds:
+    # T-130: --policy-kind resolution + the GRU window check happen before
+    # anything can touch a window or pad — a GRU --seconds 0 run is a config
+    # check: resolve, validate, log, exit 0.
+    if resolve_policy_kind is None:
+        if (args.policy_kind == "gru"
+                or str(args.policy).endswith(".state.pt")):
+            print("[abort] agent/gru_live.py failed to import "
+                  "(needed for a GRU policy)")
+            return 2
+        policy_kind = "perframe"
+    else:
+        try:
+            policy_kind = resolve_policy_kind(args.policy, args.policy_kind)
+        except ValueError as exc:
+            print(f"[abort] {exc}")
+            return 2
+    if policy_kind == "gru":
+        if GruLivePolicy is None or load_gru_meta is None:
+            print("[abort] agent/gru_live.py failed to import "
+                  "(needed for --policy-kind gru)")
+            return 2
+        if not Path(args.policy).exists():
+            print(f"[abort] --policy {args.policy} not found")
+            return 2
+        gru_meta = load_gru_meta(args.policy) or {}
+        trained_w = gru_meta.get("window")
+        if trained_w is not None and int(trained_w) != int(args.gru_window):
+            print(f"[abort] --gru-window {args.gru_window} != the checkpoint's "
+                  f"training window {trained_w} ({args.policy}) — the sequence "
+                  f"source must replay the span it was trained on")
+            return 2
+        print(f"[pad] policy-kind=gru window={args.gru_window} "
+              f"encoder={args.encoder}", flush=True)
+    elif args.policy_kind != "auto":
+        print("[pad] policy-kind=perframe", flush=True)
+
+    if args.seconds <= 0 and (args.button_thresholds or policy_kind == "gru"
+                            or args.policy_kind != "auto"):
         # Config-check run: every load above already proved out; stop before the
         # window/model/pad so a headless box can verify the wiring. A plain
-        # --seconds 0 without either flag keeps the old live path untouched.
+        # --seconds 0 on the default per-frame path keeps the old live path
+        # untouched (window lookup -> abort when the game is not running).
         print("[pad] --seconds 0: config OK, exiting before window/model/pad",
               flush=True)
         return 0
@@ -259,8 +321,34 @@ def main() -> int:
         print("[abort] agent/play_core.py failed to import (needed for the decision path)")
         return 2
 
-    model = torch.jit.load(args.policy, map_location="cpu").eval()
     policy_sha = _sha256(Path(args.policy))
+    model = None
+    gru_pol = None
+    gru_picker = None
+    if policy_kind == "gru":
+        # T-130 sequence source: a windowed GRU over emb+radar feature rows.
+        # The picker must be the cache builder's shared BallPicker (D-33) —
+        # stateless pick_ball would feed out-of-distribution radar rows.
+        if radar_extract is None or BallPicker is None:
+            print("[abort] agent/radar.py unavailable (extract/BallPicker) — "
+                  "a GRU policy cannot build feature rows")
+            return 2
+        gru_pol = GruLivePolicy(args.policy, encoder=args.encoder,
+                                window=args.gru_window)
+        # Resolve + jit-load the frozen backbone at startup: a bad --encoder
+        # aborts here, not on the first gated tick mid-match — and its load
+        # cost stays out of the first tick's latency budget.
+        try:
+            gru_pol._embedder()
+        except (RuntimeError, ValueError) as exc:
+            print(f"[abort] gru encoder: {exc}")
+            return 2
+        gru_picker = BallPicker()
+        print(f"[pad] gru-live encoder={gru_pol.encoder_path} "
+              f"input_dim={gru_pol.row_dim} layout={gru_pol.layout!r}",
+              flush=True)
+    else:
+        model = torch.jit.load(args.policy, map_location="cpu").eval()
 
     # Per-action cut points: a single 0.5 sigmoid cut predicts rare buttons badly, but live A/B (D-019)
     # showed calibrated cuts are not better either (rate-match -> 0.19 buttons/frame, F1 -> 1.71 vs the
@@ -293,7 +381,8 @@ def main() -> int:
         else:
             print(f"[pad] cảnh báo: --thresholds {thr_path} không tồn tại — dùng mặc định 0.5", flush=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = model.to(device)
+    if model is not None:
+        model = model.to(device)
 
     pad = vg.VX360Gamepad()
     pad.reset()
@@ -356,6 +445,12 @@ def main() -> int:
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "runner": "play_bc_pad.py",
             "capture_guard_enabled": guard is not None,
+            # T-130: GRU-only keys — absent on the per-frame path keeps
+            # meta.json byte-identical to pre-T-130 records.
+            **({"policy_kind": "gru",
+                "gru_window": args.gru_window,
+                "gru_encoder": args.encoder}
+               if policy_kind == "gru" else {}),
         }, indent=2), encoding="utf-8")
 
     skipper = None
@@ -418,7 +513,8 @@ def main() -> int:
         button_threshold=(bt_spec.default if bt_spec is not None
                           else args.button_threshold),
         stick_threshold=args.stick_threshold, stick_ema=args.stick_ema,
-        btn_min_hold=args.btn_min_hold), overlay=overlay)
+        btn_min_hold=args.btn_min_hold), overlay=overlay,
+        button_source=gru_pol)   # None on perframe — pause drops the GRU window too
 
     t0 = time.perf_counter()
     paused_fg = False
@@ -500,17 +596,30 @@ def main() -> int:
                     skipper.maybe_advance(frame, pad)
                 time.sleep(0.05)
                 continue
-            hist.append(small.astype(np.float32) / 255.0)
-            window = list(hist)
-            while len(window) < args.stack:
-                window.insert(0, window[0])
-            x = torch.from_numpy(np.concatenate(window, axis=2)).permute(2, 0, 1).unsqueeze(0).to(device)
-            t1 = time.perf_counter()
-            with torch.no_grad():
-                logits, axes = model(x)
-            lat.append((time.perf_counter() - t1) * 1000)
-            probs = torch.sigmoid(logits)[0].float().cpu().numpy()
-            ax = axes[0].float().cpu().numpy()
+            if gru_pol is not None:
+                # T-130 sequence source: frame_pol is the 256x256 BGR-order
+                # image the recorder would JPEG — the cache builder fed
+                # radar.extract() the same byte order via cv2.imread, so the
+                # live feature row reproduces the training convention (its own
+                # shared BallPicker, independent of the overlay's full-res rr).
+                frame_pol = cv2.cvtColor(small, cv2.COLOR_RGB2BGR)
+                t1 = time.perf_counter()
+                res_pol = radar_extract(frame_pol, picker=gru_picker)
+                now_dc = time.perf_counter() - t0
+                probs, ax = gru_pol.step(frame_pol, res_pol, now_dc)
+                lat.append((time.perf_counter() - t1) * 1000)
+            else:
+                hist.append(small.astype(np.float32) / 255.0)
+                window = list(hist)
+                while len(window) < args.stack:
+                    window.insert(0, window[0])
+                x = torch.from_numpy(np.concatenate(window, axis=2)).permute(2, 0, 1).unsqueeze(0).to(device)
+                t1 = time.perf_counter()
+                with torch.no_grad():
+                    logits, axes = model(x)
+                lat.append((time.perf_counter() - t1) * 1000)
+                probs = torch.sigmoid(logits)[0].float().cpu().numpy()
+                ax = axes[0].float().cpu().numpy()
             st.tick("inference")
 
             lx_raw, ly_raw = float(ax[0]), float(ax[1])
@@ -652,7 +761,10 @@ def main() -> int:
                                      if bt_spec is not None else None),
                "phase_skips": (skipper.presses if skipper else 0),
                "cap_invalid_frames": stats["cap_invalid"],
-               "capture_guard": (guard.meta() if guard is not None else None)}
+               "capture_guard": (guard.meta() if guard is not None else None),
+               # T-130: see meta.json — GRU-only keys, absent on perframe
+               **({"policy_kind": "gru", "gru_window": args.gru_window}
+                  if policy_kind == "gru" else {})}
     if out:
         (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))

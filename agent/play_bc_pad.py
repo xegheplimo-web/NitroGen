@@ -83,8 +83,11 @@ except Exception:  # pragma: no cover
 
 try:  # T-128: validated per-button threshold file (--button-thresholds)
     from button_thresholds import ThresholdError, load as load_bt_file
-except Exception:  # pragma: no cover
-    ThresholdError = load_bt_file = None
+except Exception:  # pragma: no cover - module mode (`-m agent.play_bc_pad`)
+    try:
+        from agent.button_thresholds import ThresholdError, load as load_bt_file
+    except Exception:
+        ThresholdError = load_bt_file = None
 
 # Only these tokens are allowed to reach the pad: a stray START would open the pause menu mid-match.
 TOKEN_TO_BUTTON = {
@@ -221,7 +224,7 @@ def main() -> int:
               f"{bt_spec.thresholds} default={bt_spec.default} "
               f"source={bt_spec.source or 'n/a'}", flush=True)
 
-    if args.seconds <= 0 and (args.dry_run or args.button_thresholds):
+    if args.seconds <= 0 and args.button_thresholds:
         # Config-check run: every load above already proved out; stop before the
         # window/model/pad so a headless box can verify the wiring. A plain
         # --seconds 0 without either flag keeps the old live path untouched.

@@ -205,6 +205,13 @@
       "title": "Stick head blind: delta/motion features + controlled stick loss (T-124 card)",
       "owner": "devin",
       "worktree": "E:/NitroGen-main-worktrees/T-124"
+    },
+    {
+      "id": "T-125",
+      "status": "running",
+      "owner": "devin",
+      "worktree": "E:/NitroGen-main-worktrees/T-125",
+      "title": "Hybrid movement controller: radar-driven lstick + BC buttons"
     }
   ],
   "backlog": []

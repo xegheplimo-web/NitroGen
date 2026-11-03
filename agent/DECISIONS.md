@@ -1131,3 +1131,33 @@ passthrough`, ffmpeg 9.0.1), dataset 30 fps, `feature_cache --force`, lưu
 
 **Bài học vận hành**: ffmpeg 9.x bỏ `-vsync 0` (dùng `-fps_mode passthrough`); và ffmpeg native không đọc
 được path MSYS `/c/...` — truyền path `C:/...`.
+
+## D-61 (03/11) — 30 fps KHÔNG cải thiện event-level; chốt candidate 10 fps + threshold per button
+
+**Thí nghiệm**: rebuild toàn bộ 4 phiên keyboard ở 30 fps (frames 256x256 đúng contract `squash-256x256`,
+cache mới), train `gru_kbd30_s42` (window 32, 112,868 frame train / 61,154 frame val sạch).
+
+| metric | 10 fps (`gru_kbdval_s42`) | 30 fps (`gru_kbd30_s42`) |
+|---|---|---|
+| val button acc | 0.9608 | 0.9824 |
+| macro-F1 | 0.1319 | 0.1149 |
+| event F1 EAST | **0.69** (calib 0.4) | 0.50 |
+| event F1 SOUTH | **0.43** (calib 0.2) | 0.37 |
+| event F1 LEFT_TRIGGER | **0.47** (calib 0.2) | 0.23 |
+| NORTH / RS / BACK | 0 recall | 0 recall |
+
+⇒ **30 fps thất bại**: frame-acc tăng nhưng event F1 giảm (model làm mượt qua nhiều frame hơn, onset
+chuyền/sút bị bỏ). Nguyên nhân thật của recall thấp **không phải frame rate** mà là (a) hiếm nhãn: mỗi
+phiên chỉ ~8–20 lần bấm W/Z/Esc (24–75 frame trong 24k–61k frame) — không thể học; (b) event onset cần
+post-processing (threshold per button) chứ không phải raw argmax.
+
+**Quyết định**:
+- Cache 10 fps giữ làm **canonical** (`<id>.npz`); 30 fps giữ làm thí nghiệm (`<id>_30fps.npz`).
+- Candidate production = `gru_kbdval_s42` (10 fps, train không chứa val) + threshold per button
+  (SOUTH 0.2 / EAST 0.4 / LT 0.2) — đo trên nửa sau val: EAST F1 0.69, SOUTH 0.43, LT 0.47.
+- Nút W/Z/Esc: **BLOCKED_DATA** (support < 20 press/phiên). Muốn mở phải có 1–2 trận Sếp chủ động dùng
+  W (chọc khe) / Z; không suy ra từ trận thường.
+- Movement vẫn rule-based (T-125/T-126); không quay lại stick regression.
+
+**Bài học**: đổi frame rate là giả thuyết hợp lý nhưng đã bị số liệu phủ định — đừng mở lại nếu chưa có
+thêm nhãn cho nút hiếm. Metric quyết định là event F1 per button, không phải frame accuracy.

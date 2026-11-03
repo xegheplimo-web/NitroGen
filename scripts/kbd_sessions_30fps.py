@@ -44,7 +44,8 @@ for sdir in map(Path, sys.argv[1:]):
             shutil.rmtree(f30)
         f30.mkdir(parents=True)
         run([FFMPEG, "-y", "-v", "error", "-i", video,
-             "-fps_mode", "passthrough", "-q:v", "2", str(f30 / "f_%05d.jpg")])
+             "-fps_mode", "passthrough", "-vf", "scale=256:256", "-q:v", "3",
+             str(f30 / "f_%05d.jpg")])
     got = len(list(f30.glob("*.jpg")))
     print("%s: labels %d frames30 %d" % (sid, n_lab, got))
     n = min(n_lab, got)

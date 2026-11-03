@@ -1161,3 +1161,31 @@ post-processing (threshold per button) chứ không phải raw argmax.
 
 **Bài học**: đổi frame rate là giả thuyết hợp lý nhưng đã bị số liệu phủ định — đừng mở lại nếu chưa có
 thêm nhãn cho nút hiếm. Metric quyết định là event F1 per button, không phải frame accuracy.
+
+## D-62 (03/11) — SỬA D-61: so sánh cùng nguồn cho 10 vs 30 fps; chốt 30 fps native + threshold per button
+
+D-61 so 10 fps **rare-weight** với 30 fps thường ⇒ so lệch nguồn, kết luận "30 fps thua" KHÔNG hợp lệ.
+Bảng đúng, cùng protocol (calibrate nửa đầu val `20261103_042612`, đo nửa sau; GRU không leakage):
+
+| recipe | SOUTH F1 | LEFT_TRIGGER F1 | EAST F1 |
+|---|---|---|---|
+| 10 fps `gru_kbdval_s42` | 0.25 | 0.00 | **0.57** |
+| 30 fps `gru_kbd30_s42` | **0.37** | **0.23** | 0.50 |
+| 30 fps `gru_kbd30_s123` | **0.37** | 0.18 | 0.48 |
+
+Ở ngưỡng 0.5 mặc định thì 10 fps thắng (EAST 0.66 / SOUTH 0.38 / LT 0.30 so với 0.48 / 0.20 / 0.09),
+nhưng protocol live sẽ dùng threshold per button — và ở protocol đó **30 fps thắng ở 2/3 nút quan trọng
+nhất (chuyền + tăng tốc) và ổn định qua 2 seed**, chỉ kém ở sút. Chuyền là hành động nhiều nhất ⇒ chọn
+**30 fps (native recorder, không resample)** làm lane canonical.
+
+**Chốt**:
+- Cache canonical = 30 fps (`<id>.npz`, dataset.jsonl 30 fps); 10 fps giữ ở `<id>_10fps.npz` +
+  `dataset_10fps.jsonl` để tái lập thí nghiệm, KHÔNG dùng cho train mới.
+- Threshold per button (`out/fc/bc/button_thresholds.json`): SOUTH 0.2, LEFT_TRIGGER 0.2, EAST 0.3,
+  default 0.5 — wired vào policy qua T-128.
+- NORTH / RIGHT_SHOULDER / BACK = 0 recall ở mọi cấu hình, support 5–21 event/61k frame ⇒ **BLOCKED_DATA**
+  (cần 1–2 trận Sếp chủ động dùng W/Z/Esc mới mở lại được).
+- Trước khi production: đo lại trên trận thật (shadow → active), không dùng val làm bằng chứng cuối.
+
+**Bài học phương pháp**: khi so hai recipe, phải so **cùng file nhãn, cùng split, cùng protocol threshold**;
+một bảng trộn model rare-weight với model thường đã suýt đưa ra quyết định sai.

@@ -118,6 +118,35 @@ def _sha256(path: Path) -> str | None:
         return None
 
 
+def _parse_button_gap(spec: str) -> dict:
+    """'SOUTH=1.0,EAST=0.4' -> {'SOUTH': 1.0, 'EAST': 0.4}; '' -> {}.
+
+    Fails closed: an unknown token or a non-positive/non-numeric value aborts
+    instead of silently disabling the cooldown the caller asked for.
+    """
+    out: dict[str, float] = {}
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name, sep, val = part.partition("=")
+        name = name.strip().upper()
+        if not sep or not name:
+            raise SystemExit(f"--button-gap: expected TOKEN=SECONDS, got {part!r}")
+        try:
+            gap = float(val)
+        except ValueError:
+            raise SystemExit(f"--button-gap: {name} gap is not a number: {val!r}")
+        if gap < 0:
+            raise SystemExit(f"--button-gap: {name} gap must be >= 0, got {gap}")
+        if name not in BUTTON_ACTION_TOKENS:
+            raise SystemExit(
+                f"--button-gap: {name} is not a pad action token "
+                f"(e.g. SOUTH, EAST, LEFT_TRIGGER)")
+        out[name] = gap
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--policy", default="out/fc/bc/policy_s3.pt")
@@ -166,6 +195,9 @@ def main() -> int:
                     help="EMA smoothing on the predicted stick, 0 = off (raw model output). Per-frame "
                          "outputs jitter direction; a short EMA is the cheap version of the sticky/"
                          "committed actions GRF and ACT rely on (0.4 @12fps ~ 130 ms lag)")
+    ap.add_argument("--button-gap", default="",
+                    help="per-button press cooldown, e.g. SOUTH=1.0,EAST=0.4 "
+                         "(seconds between rising edges; default: none)")
     ap.add_argument("--btn-min-hold", type=int, default=2,
                     help="keep a fired button/trigger on for at least N policy frames (0 = off). "
                          "Independent per-frame BCE cannot express 'hold A for ~150 ms'")
@@ -223,6 +255,14 @@ def main() -> int:
         print(f"[pad] button-thresholds {args.button_thresholds}: "
               f"{bt_spec.thresholds} default={bt_spec.default} "
               f"source={bt_spec.source or 'n/a'}", flush=True)
+
+    # T-131: validate the cooldown spec on the config-check path too, so a typo
+    # cannot hide behind --seconds 0 and only explode mid-match.
+    try:
+        _parse_button_gap(args.button_gap)
+    except SystemExit as exc:
+        print(f"[abort] {exc}")
+        return 2
 
     if args.seconds <= 0 and args.button_thresholds:
         # Config-check run: every load above already proved out; stop before the
@@ -418,7 +458,8 @@ def main() -> int:
         button_threshold=(bt_spec.default if bt_spec is not None
                           else args.button_threshold),
         stick_threshold=args.stick_threshold, stick_ema=args.stick_ema,
-        btn_min_hold=args.btn_min_hold), overlay=overlay)
+        btn_min_hold=args.btn_min_hold,
+        press_gap=_parse_button_gap(args.button_gap)), overlay=overlay)
 
     t0 = time.perf_counter()
     paused_fg = False

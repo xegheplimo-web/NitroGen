@@ -62,6 +62,8 @@ class CoreConfig:
     stick_threshold: float = 0.25                # deadzone on the smoothed stick
     stick_ema: float = 0.4                       # EMA factor; 0 = raw model output
     btn_min_hold: int = 2                        # frames a fired button stays on
+    press_gap: dict = field(default_factory=dict)  # token -> min seconds between
+                                                 # rising edges (T-131; {} = off)
     press_hist_maxlen: int = 200                 # entries fed to the DC (deque cap)
 
 
@@ -94,9 +96,21 @@ class PlayCore:
         unknown = sorted(set(self.cfg.thresh) - set(BUTTON_ACTION_TOKENS))
         if unknown:
             raise ValueError(f"CoreConfig.thresh has unknown action tokens: {unknown}")
+        # T-131: per-button press cooldowns. Same fail-closed rule -- a typo'd
+        # token must never become a silent no-op.
+        bad_gap = sorted(set(self.cfg.press_gap) - set(BUTTON_ACTION_TOKENS))
+        if bad_gap:
+            raise ValueError(
+                f"CoreConfig.press_gap has unknown action tokens: {bad_gap}")
+        for name, gap in self.cfg.press_gap.items():
+            if not isinstance(gap, (int, float)) or gap < 0:
+                raise ValueError(
+                    f"CoreConfig.press_gap[{name!r}] must be a non-negative number, "
+                    f"got {gap!r}")
         self.dc = dc
         self.overlay = overlay
         self.hold: dict[str, int] = {}
+        self.last_press: dict[str, float] = {}   # T-131: last rising-edge time
         self.ema_lx = self.ema_ly = 0.0
         # Press history exists only when a rule layer does (same as the live loop):
         # (now_s, frozenset(pressed)) appended BEFORE each decide, so the
@@ -110,6 +124,7 @@ class PlayCore:
         across a pause (unfocused / occluded / off-pitch branches)."""
         self.ema_lx = self.ema_ly = 0.0
         self.hold.clear()
+        self.last_press.clear()
 
     def step(self, probs, lx_raw: float, ly_raw: float, now_s: float,
              radar_state: dict | None = None,
@@ -118,6 +133,18 @@ class PlayCore:
         thresh = self.cfg.thresh
         raw_on = {name: probs[i] > thresh.get(name, self.cfg.button_threshold)
                   for i, name in ACTIVE_IDS}
+        # T-131: a button that stays hot (base-rate biased policy) must not
+        # re-fire faster than its gap -- in defence a permanent SOUTH is a
+        # player-switch/pass spam that prevents the bot from settling.
+        for name, gap in self.cfg.press_gap.items():
+            if gap <= 0 or not raw_on.get(name):
+                continue
+            last = self.last_press.get(name)
+            if last is not None and (now_s - last) < gap:
+                raw_on[name] = False
+                self.hold[name] = 0
+            else:
+                self.last_press[name] = now_s
         held = []
         for name, on in raw_on.items():
             if on:

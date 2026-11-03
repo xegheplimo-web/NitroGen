@@ -201,7 +201,7 @@
     },
     {
       "id": "T-124",
-      "status": "running",
+      "status": "done",
       "title": "Stick head blind: delta/motion features + controlled stick loss (T-124 card)",
       "owner": "devin",
       "worktree": "E:/NitroGen-main-worktrees/T-124"

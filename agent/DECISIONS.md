@@ -1065,3 +1065,21 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 **Hành động**: card **T-124** (Devin) — `--delta-lags 1,2,4,8` trong feature_cache (schema-hash), `--stick-features delta` + controlled loss trong train_gru, acceptance corr≥0.50, MAE_ctrl≤0.25, button_acc≥0.9500. Không đụng champion/holdout/gates/mapping.
 
 **Trạng thái**: T-124 dispatched (Devin, worktree `E:/NitroGen-main-worktrees/T-124`). B3 (Sếp đá thêm trận bàn phím) = HOLD theo GPT; chỉ mở lại nếu T-124 không đạt và support cụ thể thiếu.
+
+## D-58 (03/11) — Val kb2 hỏng 30% cuối + stick không học được bằng vision-BC → hybrid movement
+
+**Verbatim evidence (scripts `out/fc/kbd_trial/`)**
+- kb2 (`run_20261101_humandemo1_kb2`, val cũ): decile 7-9 của phiên có **buttons=0.000 và axes=0.000** → ~30% cuối phiên mất toàn bộ input. Mọi metric trước đây (macro-F1 .12-.17, stick MAE .73) đo trên tập val méo.
+- Val sạch mới = `20261103_042612` (34 phút, 20,385 frame, **54% frame có input**), train = 4 phiên còn lại (48,220 frame).
+- GRU `gru_kbdval_s42`: **button_acc 0.9668** (record), early stop epoch 5 best_val 0.1580.
+- Stick in-domain (val sạch): corr lx **+0.194**, ly **+0.040**; sign 53% / 34%; MAE_ctrl 0.706 / 0.479.
+- Delta features (T-124, Devin): wiring đúng (in-sample session1 corr 0.55), nhưng **cross-session corr 0.059/−0.015** → không transfer.
+
+**Kết luận**: stick direction không biểu diễn được bằng embedding tĩnh lẫn delta của encoder frozen, trong domain lẫn cross-session. Đây là giới hạn biểu diễn; thêm data/loss/delta không sửa được.
+
+**Quyết định**: bỏ hướng "BC học stick từ ảnh". Kiến trúc bot chuyển sang **hybrid**:
+- **Movement (lstick) = controller rule/radar** (hướng tới điểm mục tiêu tính từ radar: bóng/không gian, có hysteresis + deadzone).
+- **Buttons = BC** (đã 0.9668), overlay priority: set-piece > defense > movement+BC.
+- Stick MAE trở thành metric **informational**, không còn là release blocker; blocker mới là closed-loop outcome (thắng/thua, không thủng lưới ngớ ngẩn) trên ≥9/10 trận.
+
+**Trạng thái**: T-124 merged (delta capability behind flags, default off; 543 tests OK). T-125 (movement controller) sẽ là card kế tiếp.

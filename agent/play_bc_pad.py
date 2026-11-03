@@ -762,6 +762,11 @@ def main() -> int:
                     "type": "movement", "t_ms": cmd.overlay["t_ms"],
                     "src": "overlay:movement", "action": _mv["mode"],
                     "reason": _mv["reason"], "mode": _mv["mode"],
+                    # T-140: log the geometry the rule saw. Without it a review
+                    # cannot tell "no ball" from "ball detected, wrong place".
+                    "ball": _mv.get("ball"), "marker": _mv.get("marker"),
+                    "target": _mv.get("target"), "dist": _mv.get("dist"),
+                    "attack_dir": _mv.get("attack_dir"),
                     "lstick": list(_mv["lstick"]),
                     "applied": bool(cmd.overlay.get("lstick_applied"))}) + "\n")
                 radar_fp.flush()

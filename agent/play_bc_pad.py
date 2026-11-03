@@ -377,6 +377,9 @@ def main() -> int:
     policy_sha = _sha256(Path(args.policy))
     model = None
     gru_pol = None
+    # T-135: one temporal ball track shared by the overlay/movement/defense radar.
+    # Defined for BOTH policy kinds -- the per-frame path needs it too.
+    rr_picker = BallPicker() if BallPicker is not None else None
     gru_picker = None
     if policy_kind == "gru":
         # T-130 sequence source: a windowed GRU over emb+radar feature rows.
@@ -397,7 +400,6 @@ def main() -> int:
             print(f"[abort] gru encoder: {exc}")
             return 2
         gru_picker = BallPicker()
-        rr_picker = BallPicker()   # T-135: overlay/movement/defense ball track
         print(f"[pad] gru-live encoder={gru_pol.encoder_path} "
               f"input_dim={gru_pol.row_dim} layout={gru_pol.layout!r}",
               flush=True)

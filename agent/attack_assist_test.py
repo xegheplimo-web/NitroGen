@@ -41,7 +41,9 @@ def CoreConfigShim(pc, **cfg):
 MOVEMENT_ATTACK = {"mode": "attack", "attack_dir": 1,
                    "marker": {"x": 0.70, "y": 0.50}, "ball": {"x": 0.72, "y": 0.50}}
 MOVEMENT_DEFEND = {"mode": "defend", "attack_dir": 1,
-                   "marker": {"x": 0.30, "y": 0.50}, "ball": {"x": 0.32, "y": 0.50}}
+                   "marker": {"x": 0.42, "y": 0.50}, "ball": {"x": 0.45, "y": 0.50}}
+MOVEMENT_MIDFIELD = {"mode": "attack", "attack_dir": 1,
+                     "marker": {"x": 0.55, "y": 0.50}, "ball": {"x": 0.57, "y": 0.50}}
 
 
 class AttackAssistTest(unittest.TestCase):
@@ -71,6 +73,11 @@ class AttackAssistTest(unittest.TestCase):
         self.assertIn("EAST", first.buttons)
         self.assertNotIn("EAST", second.buttons)
         self.assertIn("EAST", third.buttons)
+
+    def test_no_shot_from_midfield(self):
+        pc, core, probs = build(MOVEMENT_MIDFIELD, attack_assist=True, shot_dist=0.10)
+        cmd = core.step(probs, 0.0, 0.0, now_s=0.0)
+        self.assertNotIn("EAST", cmd.buttons)
 
     def test_no_ball_contact_no_shot(self):
         mov = {"mode": "attack", "attack_dir": 1,

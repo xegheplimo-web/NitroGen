@@ -79,6 +79,9 @@ class CoreConfig:
     shot_dist: float = 0.10                      # marker->ball distance = "on the ball"
     shot_gap_s: float = 1.5                      # cooldown between assisted shots
     shot_button: str = "EAST"                    # shoot (Sếp's D on the keyboard lane)
+    shot_zone: float = 0.66                      # only shoot inside the attacking THIRD
+                                                 # (half was too greedy: replay showed
+                                                 # on-ball ticks at x=0.06 -> own box)
     press_hist_maxlen: int = 200                 # entries fed to the DC (deque cap)
 
 
@@ -245,7 +248,8 @@ class PlayCore:
             mk, bl = mv.get("marker"), mv.get("ball")
             if adir and mk and bl:
                 bx, by = float(bl["x"]), float(bl["y"])
-                attacking = bx > 0.5 if adir > 0 else bx < 0.5
+                z = self.cfg.shot_zone
+                attacking = bx > z if adir > 0 else bx < (1.0 - z)
                 gap = math.hypot(bx - float(mk["x"]), by - float(mk["y"]))
                 if (attacking and gap <= self.cfg.shot_dist
                         and (now_s - self._last_shot_s) >= self.cfg.shot_gap_s):

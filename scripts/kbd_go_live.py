@@ -92,7 +92,7 @@ def main() -> int:
            "--button-thresholds", THR, "--button-gap", GAP,
            "--defense-controller", "--dc-cooldown", "2.0", "--dc-max-per-min", "12",
            "--movement", "active", "--fps", str(args.fps), "--sprint-assist",
-           "--radar-log", "--stage-timing", "--radar-dump", "40",
+           "--radar-log", "--stage-timing", "--radar-dump", "12",
            "--seconds", str(args.seconds), "--record", str(rec)]
     if not args.no_assist:
         cmd += ["--attack-assist"]

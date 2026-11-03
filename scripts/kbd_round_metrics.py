@@ -39,10 +39,12 @@ def read_jsonl(p: Path):
 
 def metrics(d: Path) -> dict:
     radar = [r for r in read_jsonl(d / "radar.jsonl") if r.get("ok")]
+    n = len(radar) or 1
     ep = read_jsonl(d / "episode.jsonl")
     pr = read_jsonl(d / "probs.jsonl")
 
     on_ball = left = right = 0
+    picked = []
     with_marker = with_ball = 0
     xs = []
     for r in radar:
@@ -54,6 +56,7 @@ def metrics(d: Path) -> dict:
         if not ball:
             continue
         with_ball += 1
+        picked.append((round(ball["x"], 2), round(ball["y"], 2)))
         xs.append(float(ball["x"]))
         if not mk:
             continue
@@ -78,9 +81,16 @@ def metrics(d: Path) -> dict:
         if (r.get("lt") or 0) > 0:
             lt_on += 1
 
+    # T-138: a run is only usable for movement claims if the ball track is dense
+    # and not stuck on one spot. Both were violated on 03/11 (53% phantom).
+    from collections import Counter as _C
+    pc = _C(picked)
+    top_share = round(pc.most_common(1)[0][1] / len(picked), 3) if picked else None
+    cov = round(len(picked) / n, 3)
+    mv_rows = [r for r in read_jsonl(d / "radar.jsonl") if r.get("type") == "movement"]
+    idle = sum(1 for r in mv_rows if r.get("mode") in ("idle", None))
     lats = sorted(float(r["lat_ms"]) for r in pr if isinstance(r.get("lat_ms"), (int, float)))
     xs.sort()
-    n = len(radar) or 1
     return {
         "dir": d.name, "radar_rows": len(radar), "episode_rows": len(ep),
         "probs_rows": len(pr),
@@ -93,6 +103,12 @@ def metrics(d: Path) -> dict:
         "presses": dict(presses.most_common(6)),
         "sprint_share": round(rt_on / (len(ep) or 1), 3),
         "lt_share": round(lt_on / (len(ep) or 1), 3),
+        "ball_coverage": cov,
+        "ball_top_share": top_share,
+        "ball_unique": len(pc),
+        "phantom_flag": bool(top_share is not None and top_share > 0.25),
+        "movement_idle_share": round(idle / len(mv_rows), 3) if mv_rows else None,
+        "movement_rows": len(mv_rows),
         "lat_p50": round(lats[len(lats) // 2], 1) if lats else None,
         "lat_p95": round(lats[int(len(lats) * 0.95)], 1) if lats else None,
     }

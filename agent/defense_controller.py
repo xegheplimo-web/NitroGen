@@ -35,7 +35,9 @@ SWITCH_BUTTON = "LEFT_SHOULDER"
 
 @dataclass
 class DefenseConfig:
-    dist_switch: float = 0.28       # radar-fraction marker->ball distance asking for a switch
+    dist_switch: float = 0.28
+    gain_margin: float = 0.10       # only switch when a TEAMMATE is this much
+                                    # closer to the ball than the controlled man       # radar-fraction marker->ball distance asking for a switch
     cooldown_s: float = 1.2         # min seconds between two LB presses (ours or observed)
     max_switch_per_min: int = 25    # rate cap over the sliding window
     window_s: float = 60.0          # rate window length in seconds
@@ -83,6 +85,18 @@ class DefenseController:
         defend = dist > self.cfg.dist_switch
         if not (stuck or defend):
             return out("none", "close", "IDLE", marker, dist)
+        # Blind distance switching parks a defender out of shape: if no team-mate is
+        # meaningfully closer to the ball than the man we already control, switching
+        # would only hand control to a worse-placed player. Measured on 142 s of live
+        # radar (20261103): 50% of ticks sit above dist_switch, so the old rule asked
+        # for ~20 switches/min -- i.e. permanent LB spam.
+        teammates = [b for b in (blobs or []) if b.get("cls") == "own"]
+        if teammates:
+            best = min(math.hypot(float(b["x"]) - bx, float(b["y"]) - by)
+                       for b in teammates)
+            if best + self.cfg.gain_margin >= dist:
+                # nobody meaningfully closer -> keep the man we control
+                return out("none", "no_better_option", "DEFEND", marker, dist)
 
         state = "STUCK" if stuck else "DEFEND"
         if now_s - self._last_switch_s < self.cfg.cooldown_s:

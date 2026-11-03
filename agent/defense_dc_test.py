@@ -35,6 +35,36 @@ OPP = blob("opp", 0.8, 0.3)
 OWN = blob("own", 0.4, 0.6)
 
 
+class TestTeammateGate(unittest.TestCase):
+    """T-132: switching is only worth it when a team-mate really is closer."""
+
+    def _ctl(self):
+        return DefenseController(DefenseConfig(dist_switch=0.28, cooldown_s=0.0,
+                                               stuck_silent_s=99.0))
+
+    def test_switch_when_a_teammate_is_much_closer(self):
+        ctl = self._ctl()
+        blobs = [blob("marker", 0.50, 0.50), blob("own", 0.10, 0.10)]
+        ball = {"x": 0.12, "y": 0.12}
+        dec = ctl.decide(blobs, [], 10.0, True, ball=ball)
+        self.assertEqual(dec["action"], "switch")
+
+    def test_hold_when_nobody_is_closer(self):
+        ctl = self._ctl()
+        blobs = [blob("marker", 0.50, 0.50), blob("own", 0.95, 0.95)]
+        ball = {"x": 0.05, "y": 0.05}
+        dec = ctl.decide(blobs, [], 10.0, True, ball=ball)
+        self.assertEqual(dec["action"], "none")
+        self.assertEqual(dec["reason"], "no_better_option")
+
+    def test_without_own_blobs_the_old_rule_applies(self):
+        ctl = self._ctl()
+        blobs = [blob("marker", 0.50, 0.50)]
+        ball = {"x": 0.05, "y": 0.05}
+        dec = ctl.decide(blobs, [], 10.0, True, ball=ball)
+        self.assertEqual(dec["action"], "switch")
+
+
 class TestDefenseController(unittest.TestCase):
     def setUp(self):
         self.ctl = DefenseController(DefenseConfig())

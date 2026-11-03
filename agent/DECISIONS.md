@@ -1083,3 +1083,30 @@ thống kê nhiều trận — run này chỉ chứng minh bot đá được tr�
 - Stick MAE trở thành metric **informational**, không còn là release blocker; blocker mới là closed-loop outcome (thắng/thua, không thủng lưới ngớ ngẩn) trên ≥9/10 trận.
 
 **Trạng thái**: T-124 merged (delta capability behind flags, default off; 543 tests OK). T-125 (movement controller) sẽ là card kế tiếp.
+
+## D-59 (03/11) — Số liệu val sạch + cảnh báo leakage + metric đúng cho lane keyboard
+
+**Val sạch** = `20261103_042612` (20,385 frame, 54.2% frame có stick ≠ 0). GRU train KHÔNG có phiên này
+(`gru_kbdval_s42`, early stop epoch 5):
+
+| metric | giá trị |
+|---|---|
+| button_acc (frame) | **0.9608** |
+| macro-F1 (21 class) | 0.1319 |
+| stick MAE all / controlled | 0.389 / 0.5913 |
+| exact-action/frame | 0.1101 |
+| window exact | 0.0333 |
+| predicted south spam | 0.2062 |
+| predicted idle ratio | 0.0677 |
+
+**LEAKAGE WARNING**: `gru_kbd4_s42` (bench 0.9829 acc / 0.2087 F1) đã train cùng 042612 → **không dùng
+để báo cáo**; chỉ `gru_kbdval_s42` là số hợp lệ.
+
+**Vấn đề metric**: macro-F1 trên 21 class ở chế độ "no-op chiếm 90%+" bị kẹp bởi các nút gần như không
+xuất hiện trong 1 trận (RB/LT/NORTH). Metric đúng cho lane này là **event-level precision/recall per
+button** (đã có `compare_bench.event_pr`, cần nối vào báo cáo) + window-level skill, không phải macro-F1
+trên toàn bộ 21 class. Gate "macro-F1 ≥ 0.75" chỉ có nghĩa khi mỗi class có support tối thiểu.
+
+**Trạng thái**: hybrid movement (T-125 + T-126 fix) đã merge; A/B live chờ FC Online mở (game đóng lúc
+03/11 07:xx). Bench champion qua per-frame CNN bị treo trên val 20k → dùng helper GRU-only
+`out/fc/kbd_trial/gru_bench.py`.

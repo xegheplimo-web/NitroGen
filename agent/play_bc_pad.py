@@ -81,6 +81,11 @@ try:  # functional core: probs + radar + clock -> pad command (FC-P0; pure, no I
 except Exception:  # pragma: no cover
     CoreConfig = PlayCore = None
 
+try:  # T-128: validated per-button threshold file (--button-thresholds)
+    from button_thresholds import ThresholdError, load as load_bt_file
+except Exception:  # pragma: no cover
+    ThresholdError = load_bt_file = None
+
 # Only these tokens are allowed to reach the pad: a stray START would open the pause menu mid-match.
 TOKEN_TO_BUTTON = {
     "SOUTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
@@ -122,6 +127,12 @@ def main() -> int:
     ap.add_argument("--thresholds", default=None,
                     help="explicit per-action thresholds json from calibrate_thresholds.py; "
                          "without it the plain --button-threshold (0.5) is used for every action")
+    ap.add_argument("--button-thresholds", default=None,
+                    help="T-128 per-button threshold file (schema_version 1 json from "
+                         "scripts/calibrate_buttons.py): {thresholds: {TOKEN: cut}, default}. "
+                         "Validated fail-closed — unknown token / malformed file aborts the "
+                         "run, never a warning. Without it the --button-threshold (0.5) "
+                         "default is byte-identical to before")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--record", default=None)
     ap.add_argument("--allow-unfocused", action="store_true")
@@ -194,6 +205,30 @@ def main() -> int:
     ap.add_argument("--stage-timing", action="store_true", help="per-stage ms -> <record>/stage_timings.jsonl")
     args = ap.parse_args()
 
+    # T-128: --button-thresholds loads + validates before anything can touch the
+    # pad — a malformed file or unknown token aborts, never warn-and-continue.
+    bt_spec = None
+    if args.button_thresholds:
+        if load_bt_file is None:
+            print("[abort] agent/button_thresholds.py failed to import")
+            return 2
+        try:
+            bt_spec = load_bt_file(args.button_thresholds)
+        except ThresholdError as exc:
+            print(f"[abort] --button-thresholds: {exc}")
+            return 2
+        print(f"[pad] button-thresholds {args.button_thresholds}: "
+              f"{bt_spec.thresholds} default={bt_spec.default} "
+              f"source={bt_spec.source or 'n/a'}", flush=True)
+
+    if args.seconds <= 0 and (args.dry_run or args.button_thresholds):
+        # Config-check run: every load above already proved out; stop before the
+        # window/model/pad so a headless box can verify the wiring. A plain
+        # --seconds 0 without either flag keeps the old live path untouched.
+        print("[pad] --seconds 0: config OK, exiting before window/model/pad",
+              flush=True)
+        return 0
+
     # T-122: resolved early — radar.jsonl must open for overlay decisions even
     # without --radar-log. (mode, setpiece_enabled); --defense-controller alone
     # maps to ("active", False) per the compat contract.
@@ -226,10 +261,18 @@ def main() -> int:
 
     # Per-action cut points: a single 0.5 sigmoid cut predicts rare buttons badly, but live A/B (D-019)
     # showed calibrated cuts are not better either (rate-match -> 0.19 buttons/frame, F1 -> 1.71 vs the
-    # human 0.53). Keep 0.5 as the default; alternate cuts load only when --thresholds is passed.
+    # human 0.53). Keep 0.5 as the default; alternate cuts load only when --thresholds or
+    # --button-thresholds is passed.
     thresh = {name: args.button_threshold for _i, name in ACTIVE_IDS}
     thresh["LEFT_TRIGGER"] = thresh["RIGHT_TRIGGER"] = args.button_threshold
     thr_source = "default-0.5"
+    if bt_spec is not None:
+        # T-128 file wins over --button-threshold for every ACTIVE token:
+        # its own cut when listed, else the file's `default` (already
+        # validated inside (0, 1) by load()).
+        for _i, name in ACTIVE_IDS:
+            thresh[name] = bt_spec.thresholds.get(name, bt_spec.default)
+        thr_source = f"button-thresholds:{Path(args.button_thresholds).name}"
     if args.thresholds:
         thr_path = Path(args.thresholds)
         if thr_path.exists():
@@ -294,6 +337,11 @@ def main() -> int:
             "pad": "ViGEmBus VX360Gamepad",
             "thresholds": thresh,
             "thresholds_source": thr_source,
+            "button_thresholds": ({"path": args.button_thresholds,
+                                  "default": bt_spec.default,
+                                  "source": bt_spec.source,
+                                  "thresholds": bt_spec.thresholds}
+                                 if bt_spec is not None else None),
             "stick_threshold": args.stick_threshold,
             "stick_ema": args.stick_ema,
             "btn_min_hold": args.btn_min_hold,
@@ -363,7 +411,9 @@ def main() -> int:
     # Pure — no I/O — so agent/golden_replay.py can replay recorded runs through
     # the identical code path offline. This shell keeps capture/model/pad/files.
     core = PlayCore(CoreConfig(
-        thresh=thresh, button_threshold=args.button_threshold,
+        thresh=thresh,
+        button_threshold=(bt_spec.default if bt_spec is not None
+                          else args.button_threshold),
         stick_threshold=args.stick_threshold, stick_ema=args.stick_ema,
         btn_min_hold=args.btn_min_hold), overlay=overlay)
 
@@ -592,6 +642,11 @@ def main() -> int:
                "overlay_applied_ticks": stats["overlay_applied"],
                "overlay_suppressed_ticks": stats["overlay_suppressed"],
                "policy_sha256": policy_sha, "thresholds_source": thr_source,
+               "button_thresholds": ({"path": args.button_thresholds,
+                                      "default": bt_spec.default,
+                                      "source": bt_spec.source,
+                                      "thresholds": bt_spec.thresholds}
+                                     if bt_spec is not None else None),
                "phase_skips": (skipper.presses if skipper else 0),
                "cap_invalid_frames": stats["cap_invalid"],
                "capture_guard": (guard.meta() if guard is not None else None)}

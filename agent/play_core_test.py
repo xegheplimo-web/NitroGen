@@ -12,7 +12,9 @@ press-history ordering — so the refactor cannot drift.
 from __future__ import annotations
 
 import ast
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -25,6 +27,11 @@ try:
 except ImportError:  # direct run from agent/
     import play_core
     from play_core import ACTIVE_IDS, CoreConfig, PlayCore
+
+try:
+    from agent import button_thresholds as bt
+except ImportError:  # direct run from agent/
+    import button_thresholds as bt
 
 CORE_SRC = Path(__file__).resolve().parent / "play_core.py"
 N_ACTIONS = 21  # len(nitrogen.shared.BUTTON_ACTION_TOKENS)
@@ -218,6 +225,59 @@ class TestStepDefenseOverlay(unittest.TestCase):
         out = c.step(probs_with(EAST=0.9), 0.0, 0.0, 5.0)
         self.assertIsNone(out.dc)
         self.assertIsNone(c.press_hist)
+
+
+class TestButtonThresholdMap(unittest.TestCase):
+    """T-128 wired path: CoreConfig.thresh is the optional per-button map a
+    --button-thresholds file feeds through button_thresholds.load. With no
+    map the decision is byte-identical to the hard-coded 0.5; a token
+    outside the 21-action vocabulary is a hard error, never a silent no-op.
+    """
+
+    def test_no_map_default_unchanged(self):
+        c = core()
+        out = c.step(probs_with(SOUTH=0.3, EAST=0.6, LEFT_TRIGGER=0.4),
+                     0.0, 0.0, 1.0)
+        self.assertEqual(out.buttons, ["EAST"])        # 0.3 / 0.4 stay under 0.5
+        self.assertEqual(out.lt, 0)
+
+    def test_map_applied(self):
+        c = core(thresh={"SOUTH": 0.2, "LEFT_TRIGGER": 0.2})
+        out = c.step(probs_with(SOUTH=0.3, EAST=0.45, LEFT_TRIGGER=0.25),
+                     0.0, 0.0, 1.0)
+        self.assertEqual(out.buttons, ["SOUTH"])       # EAST 0.45 < 0.5 fallback
+        self.assertEqual(out.lt, 255)
+
+    def test_map_keeps_button_threshold_fallback(self):
+        c = core(thresh={"SOUTH": 0.2}, button_threshold=0.7)
+        out = c.step(probs_with(SOUTH=0.3, EAST=0.6), 0.0, 0.0, 1.0)
+        self.assertEqual(out.buttons, ["SOUTH"])       # EAST 0.6 < 0.7 fallback
+
+    def test_unknown_token_in_map_rejected(self):
+        with self.assertRaises(ValueError):
+            core(thresh={"SOTUH": 0.3})                # typo must fail closed
+
+    def test_file_to_core_wired_path(self):
+        doc = {"schema_version": 1, "thresholds": {"SOUTH": 0.2},
+               "default": 0.5, "source": "test"}
+        f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                        encoding="utf-8")
+        with f:
+            json.dump(doc, f)
+        spec = bt.load(f.name)                          # file -> validated map
+        c = core(thresh=dict(spec.thresholds), button_threshold=spec.default)
+        out = c.step(probs_with(SOUTH=0.3, EAST=0.45), 0.0, 0.0, 1.0)
+        self.assertEqual(out.buttons, ["SOUTH"])
+
+    def test_unknown_token_in_file_rejected(self):
+        # the loader raises before a bogus name can ever reach CoreConfig
+        doc = {"schema_version": 1, "thresholds": {"SOTUH": 0.3}}
+        f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                        encoding="utf-8")
+        with f:
+            json.dump(doc, f)
+        with self.assertRaises(ValueError):
+            bt.load(f.name)
 
 
 if __name__ == "__main__":

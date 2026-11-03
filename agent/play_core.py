@@ -41,6 +41,7 @@ call — a pause drops the GRU's row window exactly like it drops the EMA.
 from __future__ import annotations
 
 from collections import deque
+import math
 from dataclasses import dataclass, field
 
 from nitrogen.shared import BUTTON_ACTION_TOKENS  # pure: a list of token names
@@ -73,6 +74,11 @@ class CoreConfig:
     btn_min_hold: int = 2                        # frames a fired button stays on
     press_gap: dict = field(default_factory=dict)  # token -> min seconds between
                                                  # rising edges (T-131; {} = off)
+    attack_assist: bool = False                  # T-133: fire the shot button
+                                                 # ourselves when we hold the ball
+    shot_dist: float = 0.10                      # marker->ball distance = "on the ball"
+    shot_gap_s: float = 1.5                      # cooldown between assisted shots
+    shot_button: str = "EAST"                    # shoot (Sếp's D on the keyboard lane)
     press_hist_maxlen: int = 200                 # entries fed to the DC (deque cap)
 
 
@@ -127,6 +133,7 @@ class PlayCore:
         self.button_source = button_source
         self.hold: dict[str, int] = {}
         self.last_press: dict[str, float] = {}   # T-131: last rising-edge time
+        self._last_shot_s = float("-inf")        # T-133
         self.ema_lx = self.ema_ly = 0.0
         # Press history exists only when a rule layer does (same as the live loop):
         # (now_s, frozenset(pressed)) appended BEFORE each decide, so the
@@ -144,6 +151,7 @@ class PlayCore:
         self.ema_lx = self.ema_ly = 0.0
         self.hold.clear()
         self.last_press.clear()
+        self._last_shot_s = float("-inf")
         if self.button_source is not None:
             self.button_source.reset()
 
@@ -226,5 +234,23 @@ class PlayCore:
                 # T-125 hybrid tick: BC keeps buttons/triggers; the movement
                 # lane owns lstick this tick.
                 lx, ly = tuple(odec["lstick"])
+
+        # T-133 attack assist: live GRU fires EAST on only ~5% of ticks (mean prob
+        # 0.07) because the keyboard data barely contains shots — the bot holds the
+        # ball and passes sideways. Fire the shot ourselves when the controlled man
+        # actually has the ball in the half we attack, rate-limited.
+        if (self.cfg.attack_assist and self.cfg.shot_button not in pressed):
+            mv = (odec or {}).get("movement") or {}
+            adir = mv.get("attack_dir") or 0
+            mk, bl = mv.get("marker"), mv.get("ball")
+            if adir and mk and bl:
+                bx, by = float(bl["x"]), float(bl["y"])
+                attacking = bx > 0.5 if adir > 0 else bx < 0.5
+                gap = math.hypot(bx - float(mk["x"]), by - float(mk["y"]))
+                if (attacking and gap <= self.cfg.shot_dist
+                        and (now_s - self._last_shot_s) >= self.cfg.shot_gap_s):
+                    pressed = list(pressed) + [self.cfg.shot_button]
+                    self.hold[self.cfg.shot_button] = self.cfg.btn_min_hold - 1
+                    self._last_shot_s = now_s
 
         return PadCommand(pressed, held, lt, rt, lx, ly, dec, odec)

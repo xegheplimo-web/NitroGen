@@ -219,6 +219,13 @@ def main() -> int:
                     help="EMA smoothing on the predicted stick, 0 = off (raw model output). Per-frame "
                          "outputs jitter direction; a short EMA is the cheap version of the sticky/"
                          "committed actions GRF and ACT rely on (0.4 @12fps ~ 130 ms lag)")
+    ap.add_argument("--attack-assist", action="store_true",
+                    help="fire the shot button ourselves when the controlled man has "
+                         "the ball in the attacking half (T-133; rate-limited)")
+    ap.add_argument("--shot-dist", type=float, default=0.10,
+                    help="--attack-assist: marker->ball distance that counts as having the ball")
+    ap.add_argument("--shot-gap", type=float, default=1.5,
+                    help="--attack-assist: seconds between assisted shots")
     ap.add_argument("--button-gap", default="",
                     help="per-button press cooldown, e.g. SOUTH=1.0,EAST=0.4 "
                          "(seconds between rising edges; default: none)")
@@ -554,7 +561,9 @@ def main() -> int:
                           else args.button_threshold),
         stick_threshold=args.stick_threshold, stick_ema=args.stick_ema,
         btn_min_hold=args.btn_min_hold,
-        press_gap=_parse_button_gap(args.button_gap)), overlay=overlay,
+        press_gap=_parse_button_gap(args.button_gap),
+        attack_assist=args.attack_assist, shot_dist=args.shot_dist,
+        shot_gap_s=args.shot_gap), overlay=overlay,
         button_source=gru_pol)   # None on perframe — pause drops the GRU window too
 
     t0 = time.perf_counter()

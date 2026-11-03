@@ -192,6 +192,10 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--record", default=None)
     ap.add_argument("--allow-unfocused", action="store_true")
+    ap.add_argument("--capture", choices=("dxgi", "wgc"), default="dxgi",
+                    help="wgc = Windows.Graphics.Capture of the game WINDOW: keeps "
+                         "working while the window is covered (DXGI only sees the "
+                         "monitor). Needs windows-capture.")
     ap.add_argument("--allow-non-pitch", action="store_true",
                     help="keep sending input even when the frame does not look like the pitch")
     ap.add_argument("--hud-every", type=float, default=0.0,
@@ -445,8 +449,21 @@ def main() -> int:
     print(f"[pad] policy={args.policy} sha={policy_sha} device={device} dry_run={args.dry_run} "
           f"buttons={[n for _, n in ACTIVE_IDS]}")
 
-    cap = DxgiCapture(hwnd)
-    guard = CaptureGuard(hwnd) if (CaptureGuard is not None and args.capture_guard) else None
+    wgc = None
+    if args.capture == "wgc":
+        # Window capture: the frame is the whole window (chrome included) at
+        # physical resolution; crop to the client area so every radar fraction
+        # keeps its meaning, and skip the occlusion guard (nothing is occluded).
+        from window_geom import set_dpi_aware, crop_client
+        from wgc_capture import WgcCapture
+        set_dpi_aware()
+        wgc = WgcCapture(hwnd, fps=max(15, int(args.fps * 2))).start()
+        cap = None
+        guard = None
+        print("[pad] capture=wgc (window, cropped to client area)", flush=True)
+    else:
+        cap = DxgiCapture(hwnd)
+        guard = CaptureGuard(hwnd) if (CaptureGuard is not None and args.capture_guard) else None
     print(f"[pad] capture_guard={'ON' if guard is not None else 'off'}", flush=True)
     hist: deque = deque(maxlen=max(1, args.stack))
     out = Path(args.record) if args.record else None
@@ -609,7 +626,11 @@ def main() -> int:
             if paused_fg:
                 print("[pad] focused -> resuming", flush=True)
                 paused_fg = False
-            frame = cap.grab()
+            if wgc is not None:
+                raw = wgc.grab()
+                frame = None if raw is None else crop_client(raw, hwnd)
+            else:
+                frame = cap.grab()
             st.tick("capture")
             if frame is None:
                 time.sleep(0.01)

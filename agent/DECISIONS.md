@@ -1189,3 +1189,34 @@ nhất (chuyền + tăng tốc) và ổn định qua 2 seed**, chỉ kém ở s�
 
 **Bài học phương pháp**: khi so hai recipe, phải so **cùng file nhãn, cùng split, cùng protocol threshold**;
 một bảng trộn model rare-weight với model thường đã suýt đưa ra quyết định sai.
+
+## D-63 (03/11/2026) — Bot GRU chơi live được; spam nút & đổi người là hai lỗi thật của trận đầu
+
+**Bối cảnh**: sau khi merge T-130 (GRU playable) và chạy 4 round live trên tài khoản thật của Sếp.
+
+**Số liệu VERIFIED (đọc từ đĩa, không suy đoán)**:
+- Round GRU 90 s: 499 frame · 5.54 fps (có 3 lần mất focus) · pitch 48.6 % · stick bật 82.6 % ·
+  0.12 nút/frame. Round GRU 180 s: 1,059 frame · 61,154? (không) — dùng `out/fc/live_20261103_gru2`.
+- `probs.jsonl` 1,059 frame: SOUTH mean 0.291 / p95 0.607 / 29.6 % >0.4; EAST 0.071 / 4.7 %;
+  LEFT_TRIGGER 0.010; NORTH/RS/BACK ≈ 0 ⇒ policy chuyền là chính, gần như không sút.
+- `episode.jsonl` round champion đầu: SOUTH 443/541 frame (82 %) ⇒ spam chuyền/đổi người.
+- Replay 142 s radar qua DefenseController cũ: **50.5 % tick** marker→bóng > 0.28 ⇒ ~20 switch/phút;
+  log live ghi `defense=off` ⇒ thực tế **0 switch** trong trận.
+- On-ball (marker→bóng ≤ 0.10) chỉ **8.7 % tick** ⇒ phần lớn thời gian bot ở xa bóng.
+
+**Quyết định**:
+1. `--button-gap` (T-131): cooldown cạnh lên theo từng nút; live dùng `SOUTH=1.2,EAST=0.4`.
+2. Defense gate (T-132): chỉ đổi người khi có đồng đội gần bóng hơn ≥ `gain_margin=0.10`;
+   live đặt `--dc-cooldown 2.0 --dc-max-per-min 12`.
+3. Attack assist (T-133): tự bấm EAST khi on-ball **và** bóng trong 1/3 sân tấn công
+   (`shot_zone=0.66`), cooldown 1.5 s; mặc định TẮT, bật bằng `--attack-assist`.
+4. GRU là policy production khi live (`--policy-kind gru`); per-frame chỉ là fallback.
+
+**Giới hạn đã biết (không được báo PASS)**:
+- Parity GRU: adapter-level 4.7e-5 (Devin) nhưng end-to-end so với cache lệch tới 0.05 ở trục stick
+  (embedding tính lại không bit-identical) ⇒ không claim parity tuyệt đối.
+- Model không học được nút hiếm (LT/RS/BACK, W/Z/Esc) và sút: **BLOCKED_DATA**, không phải lỗi ngưỡng.
+- Bot buộc phải có FC ONLINE ở foreground; không thể chạy nền.
+
+**Bài học**: trước khi kết luận "bot ngu", kiểm tra (a) log `defense=off|on`, (b) phân bố `p` của từng nút,
+(c) tỉ lệ on-ball. Ba con số đó giải thích hành vi quan sát nhanh hơn mọi suy luận về model.

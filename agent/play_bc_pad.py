@@ -569,7 +569,10 @@ def main() -> int:
                 oset = (SetPieceController()
                         if o_setpiece and SetPieceController is not None else None)
             if mmode != "off":
-                mv = MovementController(MovementConfig())
+                # T-141c: commit the attack direction only after sustained
+                # agreement (24 votes); committing on the first frame let a
+                # cutscene's fake keeper pin 240 s toward the wrong goal.
+                mv = MovementController(MovementConfig(attack_commit_ticks=24))
             # movement-only runs arbitrate with no button controllers; cfg.mode
             # then just labels the rows (no overlay-owned ticks can fire).
             overlay = RuleOverlay(defense=dctrl, setpiece=oset, movement=mv,

@@ -72,6 +72,13 @@ class MovementConfig:
     defend_depth: float = 0.30      # intercept = ball + (goal-ball)*depth
     attack_dir: int = 0             # +1 attacks x=1, -1 attacks x=0, 0 = infer
     attack_flip_ticks: int = 8      # consecutive contrary votes needed to flip the inferred dir
+    attack_commit_ticks: int = 0    # T-141c: agreeing votes needed BEFORE the first
+                                    # commit (0 = commit on first vote, module
+                                    # default for unit tests). The live shell
+                                    # passes 24: committing on the very first vote let
+                                    # a cutscene's fake keeper pin the direction —
+                                    # live_234838 then spent 240 s steered toward
+                                    # the wrong goal (Sếp reported live).
     attack_window: int = 20         # vote window for the inferred attack direction
     press_radius: float = 0.18      # defending: press the ball when it is this close
 
@@ -132,11 +139,16 @@ class MovementController:
         if len(self._votes) > cfg.attack_window:
             self._votes.pop(0)
         if self._adir == 0:
-            # first observation wins outright: single-tick calls (tests, cold
-            # start mid-round) must still produce a usable steer; stability is
-            # enforced only for *flips*, which is where the noise lives.
-            self._adir = cur
-            self._disagree = 0
+            # T-141c: commit only on a FULL vote window with a strong majority.
+            # (>= attack_commit_ticks can never fire while the window cap is
+            # attack_window — the first cut of the gate deadlocked at adir 0
+            # forever.) The commit window also only ticks with a marker on
+            # pitch, so cutscene/menu frames never contaminate the vote.
+            if (len(self._votes) >= min(cfg.attack_commit_ticks, cfg.attack_window)
+                    and cfg.attack_window >= 4
+                    and self._votes.count(cur) * 5 >= 4 * len(self._votes)):
+                self._adir = cur
+                self._disagree = 0
             return self._adir
         if cur != self._adir:
             self._disagree += 1

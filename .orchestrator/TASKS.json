@@ -213,6 +213,24 @@
       "worktree": "E:/NitroGen-main-worktrees/T-125",
       "title": "Hybrid movement controller: radar-driven lstick + BC buttons",
       "note": "merged b896462; follow-up T-126 attack_dir voting + press_ball merged 23547eb"
+    },
+    {
+      "id": "T-126",
+      "title": "movement: attack_dir voting + press_ball (23547eb)",
+      "status": "done",
+      "updated": "2026-11-03"
+    },
+    {
+      "id": "T-128",
+      "title": "per-button thresholds wired + calibrator (9158b76, 1002323)",
+      "status": "done",
+      "updated": "2026-11-03"
+    },
+    {
+      "id": "T-129",
+      "title": "10fps vs 30fps matched comparison, 30fps canonical (D-62)",
+      "status": "done",
+      "updated": "2026-11-03"
     }
   ],
   "backlog": []

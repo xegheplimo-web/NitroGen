@@ -335,5 +335,106 @@ class TestManifestSelection(unittest.TestCase):
             self.assertEqual([s["id"] for s in got], ["s1", "s2"])
 
 
+class TestDeltaLags(unittest.TestCase):
+    def test_parse_delta_lags(self):
+        self.assertEqual(fc.parse_delta_lags("1,2,4,8"), (1, 2, 4, 8))
+        self.assertEqual(fc.parse_delta_lags("4,1,4"), (1, 4))
+        self.assertEqual(fc.parse_delta_lags(""), ())
+        self.assertEqual(fc.parse_delta_lags(None), ())
+        self.assertEqual(fc.parse_delta_lags("none"), ())
+        self.assertEqual(fc.parse_delta_lags("off"), ())
+        self.assertEqual(fc.parse_delta_lags((2, 1)), (1, 2))
+        self.assertEqual(fc.parse_delta_lags("0,-3,1"), (1,))
+
+    def test_delta_block_math(self):
+        feat = np.arange(5 * 3, dtype=np.float32).reshape(5, 3)
+        t = np.arange(5, dtype=np.float64) * 0.08
+        d1 = fc._delta_block(feat, t, 1, 1.0)
+        np.testing.assert_allclose(d1[0], 0.0)
+        np.testing.assert_allclose(d1[3], feat[3] - feat[2])
+        d3 = fc._delta_block(feat, t, 3, 1.0)
+        np.testing.assert_allclose(d3[:3], 0.0)
+        np.testing.assert_allclose(d3[4], feat[4] - feat[1])
+
+    def test_delta_block_gap_break(self):
+        feat = np.arange(6 * 2, dtype=np.float32).reshape(6, 2)
+        t = np.array([0.0, 0.08, 0.16, 5.0, 5.08, 5.16])
+        d1 = fc._delta_block(feat, t, 1, 1.0)
+        np.testing.assert_allclose(d1[3], 0.0)        # 5.0-0.16 > 1s gap
+        np.testing.assert_allclose(d1[4], feat[4] - feat[3])
+        d2 = fc._delta_block(feat, t, 2, 1.0)
+        np.testing.assert_allclose(d2[3], 0.0)        # window spans the gap
+        np.testing.assert_allclose(d2[4], 0.0)        # t4-t2 spans the gap
+        np.testing.assert_allclose(d2[5], feat[5] - feat[3])
+
+    def test_schema_hash_delta_participates(self):
+        h_off = fc.feature_schema_hash(fc.EMB_DIM, "ballpicker")
+        h_off2 = fc.feature_schema_hash(fc.EMB_DIM, "ballpicker",
+                                        delta_lags=())
+        h_d = fc.feature_schema_hash(fc.EMB_DIM, "ballpicker",
+                                     delta_lags=(1, 2, 4, 8))
+        self.assertEqual(h_off, h_off2)      # flag off -> identical schema
+        self.assertNotEqual(h_off, h_d)      # delta cache never silently reused
+        self.assertNotEqual(h_d, fc.feature_schema_hash(
+            fc.EMB_DIM, "ballpicker", delta_lags=(1, 2)))
+        self.assertNotEqual(h_d, fc.feature_schema_hash(
+            fc.EMB_DIM, "ballpicker", delta_lags=(1, 2, 4, 8),
+            delta_max_gap_s=0.5))
+
+    def test_build_writes_delta_arrays(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = _make_session(Path(td), "sd", n=6)
+            out = Path(td) / "c.npz"
+            meta = _build(d, out, 6, embedder=_FakeEmbedder(),
+                          delta_lags=(1, 2))
+            self.assertEqual(meta["delta_lags"], [1, 2])
+            self.assertEqual(_meta(out)["delta_lags"], [1, 2])
+            with np.load(out) as z:
+                emb, d1, d2 = z["emb"], z["emb_delta1"], z["emb_delta2"]
+                self.assertEqual(d1.shape, emb.shape)
+                np.testing.assert_allclose(d1[0], 0.0)
+                np.testing.assert_allclose(d1[3], emb[3] - emb[2])
+                np.testing.assert_allclose(d2[:2], 0.0)
+                np.testing.assert_allclose(d2[4], emb[4] - emb[2])
+                self.assertIn("radar_delta1", z.files)
+                self.assertIn("radar_delta2", z.files)
+                r1 = z["radar_delta1"]
+                np.testing.assert_allclose(r1[0], 0.0)
+                np.testing.assert_allclose(r1[2],
+                                           z["radar_feat"][2]
+                                           - z["radar_feat"][1])
+
+    def test_build_delta_gap_break(self):
+        rows = [{"t": t, "file": f"frames/{k:06d}.jpg", "keys": []}
+                for k, t in enumerate(
+                    [0.0, 0.08, 0.16, 0.24, 5.0, 5.08, 5.16, 5.24])]
+        with tempfile.TemporaryDirectory() as td:
+            d = _make_session(Path(td), "sg", n=8, rows=rows)
+            out = Path(td) / "c.npz"
+            _build(d, out, 8, embedder=_FakeEmbedder(), delta_lags=(1, 2))
+            with np.load(out) as z:
+                emb = z["emb"]
+                np.testing.assert_allclose(z["emb_delta1"][4], 0.0)
+                np.testing.assert_allclose(z["emb_delta2"][4], 0.0)
+                np.testing.assert_allclose(z["emb_delta2"][5], 0.0)
+                np.testing.assert_allclose(z["emb_delta1"][5],
+                                           emb[5] - emb[4])
+                np.testing.assert_allclose(z["emb_delta2"][6],
+                                           emb[6] - emb[4])
+
+    def test_no_delta_keys_when_off(self):
+        """Flag off: npz carries exactly the pre-delta array set (byte-identical
+        contract: a static cache stays a static cache)."""
+        with tempfile.TemporaryDirectory() as td:
+            d = _make_session(Path(td), "so", n=4)
+            out = Path(td) / "c.npz"
+            meta = _build(d, out, 4, embedder=_FakeEmbedder())
+            self.assertNotIn("delta_lags", meta)
+            with np.load(out) as z:
+                self.assertEqual(sorted(z.files),
+                                 ["_meta", "emb", "files", "i", "labels_axes",
+                                  "labels_buttons", "radar_feat", "t"])
+
+
 if __name__ == "__main__":
     unittest.main()

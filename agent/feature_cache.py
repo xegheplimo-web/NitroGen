@@ -20,6 +20,14 @@ source_sha256 and label_source. A cache is only reused when ALL of those hashes
 match -- any encoder or preprocessing change mints a new hash and the stale
 cache is rebuilt, never silently trusted.
 
+Temporal delta blocks (T-124): --delta-lags 1,2,4,8 appends per-lag arrays
+`emb_delta<k>` = emb[t]-emb[t-k] and `radar_delta<k>` = radar[t]-radar[t-k]
+(zero at segment starts and across >delta_max_gap_s timestamp breaks -- a
+delta never spans a pause). The lag list participates in
+feature_schema_hash, so a delta cache is never silently reused as a static
+one nor vice versa. With the flag off the cache is byte-identical to the
+pre-T-124 layout.
+
 Placement (D-44: bot self-play is never a BC label):
   * human sessions -> <session>/feature_cache.npz            (or <out>/human/)
   * bot rounds     -> <round>/feature_cache.bot_observation.npz (or <out>/bot/)
@@ -56,6 +64,8 @@ STACK = 3                               # train_bc/play_bc_pad frame-stack conve
 EMB_DIM = 512                           # ResNet-18 backbone output (verified policy_s3)
 LABEL_BOT = "bot_observation"
 MANIFEST_GLOB = "train_manifest_*.json"
+DEFAULT_DELTA_LAGS = (1, 2, 4, 8)       # verified lags (kbd delta probe, T-124)
+DELTA_MAX_GAP_S = 1.0                   # a delta never spans a >1s timestamp break
 
 # --- radar feature layout (v1). Every value derives deterministically from one
 # --- radar.extract() result (+ the previous processed frame for velocities).
@@ -190,24 +200,63 @@ def _pick_state(res: dict | None, prev_vec_state: dict) -> dict:
 
 # ------------------------------------------------------------ schema / hash
 def feature_schema_dict(encoder_dim: int | None = EMB_DIM,
-                        picker: str = "ballpicker") -> dict:
+                        picker: str = "ballpicker",
+                        delta_lags: tuple = (),
+                        delta_max_gap_s: float = DELTA_MAX_GAP_S) -> dict:
     """The frozen description of what a cache contains. Any change here mints
-    a new feature_schema_hash -> every old cache is stale."""
-    return {"schema_version": SCHEMA_VERSION,
-            "radar_feature_names": RADAR_FEATURE_NAMES,
-            "radar_dim": RADAR_DIM,
-            "picker": picker,
-            "stack": STACK,
-            "preprocess": "squash-256x256-rgb/255",
-            "encoder": ({"kind": "torchscript-backbone", "dim": encoder_dim}
-                        if encoder_dim else None)}
+    a new feature_schema_hash -> every old cache is stale. Delta keys are
+    only present when lags are built, so a no-delta schema (and its hash)
+    stays identical to the pre-T-124 schema."""
+    d = {"schema_version": SCHEMA_VERSION,
+         "radar_feature_names": RADAR_FEATURE_NAMES,
+         "radar_dim": RADAR_DIM,
+         "picker": picker,
+         "stack": STACK,
+         "preprocess": "squash-256x256-rgb/255",
+         "encoder": ({"kind": "torchscript-backbone", "dim": encoder_dim}
+                     if encoder_dim else None)}
+    if delta_lags:
+        d["delta_lags"] = [int(k) for k in sorted(delta_lags)]
+        d["delta_max_gap_s"] = delta_max_gap_s
+    return d
 
 
 def feature_schema_hash(encoder_dim: int | None = EMB_DIM,
-                        picker: str = "ballpicker") -> str:
-    d = feature_schema_dict(encoder_dim, picker)
+                        picker: str = "ballpicker",
+                        delta_lags: tuple = (),
+                        delta_max_gap_s: float = DELTA_MAX_GAP_S) -> str:
+    d = feature_schema_dict(encoder_dim, picker, delta_lags, delta_max_gap_s)
     blob = json.dumps(d, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def parse_delta_lags(s) -> tuple:
+    """'1,2,4,8' (or a list) -> sorted unique positive-int lag tuple.
+    None/''/'none'/'off' -> () = delta blocks disabled."""
+    if s is None:
+        return ()
+    if isinstance(s, (list, tuple)):
+        vals = [int(v) for v in s]
+    else:
+        s = str(s).strip().lower()
+        if s in ("", "none", "off", "0"):
+            return ()
+        vals = [int(p.strip()) for p in s.split(",") if p.strip()]
+    return tuple(sorted({v for v in vals if v > 0}))
+
+
+def _delta_block(feat, t, lag: int, max_gap_s: float):
+    """feat[t] - feat[t-lag] per row; zero at segment starts and wherever the
+    lag window spans a >max_gap_s timestamp break (recorder pause). Pure
+    numpy -- testable without the game stack."""
+    import numpy as np
+    feat = np.asarray(feat, dtype=np.float32)
+    t = np.asarray(t, dtype=np.float64)
+    d = np.zeros_like(feat)
+    idx = np.arange(lag, len(feat))
+    ok = idx[(t[idx] - t[idx - lag]) <= max_gap_s]
+    d[ok] = feat[ok] - feat[ok - lag]
+    return d
 
 
 def sha256_file(path: Path) -> str | None:
@@ -361,7 +410,9 @@ def build_session_cache(session_dir, out_path, *, label_source: str,
                         fsh: str, extract_fn=None, embedder=None,
                         frame_loader=None,
                         stack: int = STACK, max_frames: int | None = None,
-                        now: str | None = None) -> dict:
+                        now: str | None = None,
+                        delta_lags: tuple = (),
+                        delta_max_gap_s: float = DELTA_MAX_GAP_S) -> dict:
     """Extract + write one session's cache npz. Returns the metadata dict that
     was persisted under `_meta` (plus `status`/`out` for the caller).
 
@@ -369,6 +420,10 @@ def build_session_cache(session_dir, out_path, *, label_source: str,
     list[(256,256,3*stack) float32]) -> (B, D) array; frame_loader(path) ->
     (bgr, rgb_float32). All injectable so the metadata/label/alignment layer
     is testable without cv2/torch.
+
+    delta_lags (T-124): for each lag k, append emb_delta<k>/radar_delta<k>
+    = feat[t]-feat[t-k] (zero at segment starts / >delta_max_gap_s breaks).
+    Empty tuple -> no delta arrays, cache identical to the static schema.
     """
     import numpy as np
 
@@ -468,15 +523,25 @@ def build_session_cache(session_dir, out_path, *, label_source: str,
             "radar_features": RADAR_FEATURE_NAMES,
             "emb_dim": int(emb.shape[1]) if emb is not None else None,
             "stack": stack}
+    t_arr = np.asarray(ts, dtype=np.float64)
+    if delta_lags:
+        meta["delta_lags"] = [int(k) for k in sorted(delta_lags)]
+        meta["delta_max_gap_s"] = float(delta_max_gap_s)
     arrs = {"_meta": np.asarray(json.dumps(meta)),
             "radar_feat": radar_feat,
             "labels_buttons": np.stack(labels_b).astype(np.float32),
             "labels_axes": np.asarray(labels_a, dtype=np.float32),
-            "t": np.asarray(ts, dtype=np.float64),
+            "t": t_arr,
             "i": np.asarray(is_, dtype=np.int64),
             "files": np.asarray(files)}
     if emb is not None:
         arrs["emb"] = emb.astype(np.float32)
+    for k in sorted(delta_lags):
+        if emb is not None:
+            arrs[f"emb_delta{k}"] = _delta_block(emb, t_arr, k,
+                                               delta_max_gap_s)
+        arrs[f"radar_delta{k}"] = _delta_block(radar_feat, t_arr, k,
+                                             delta_max_gap_s)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out_path, **arrs)
@@ -599,6 +664,12 @@ def main(argv=None) -> int:
     ap.add_argument("--picker", choices=["ballpicker", "stateless"],
                     default="ballpicker")
     ap.add_argument("--max-frames", type=int, default=None)
+    ap.add_argument("--delta-lags", default=None,
+                    help="comma lags, e.g. '1,2,4,8' (T-124): append "
+                         "emb_delta<k>/radar_delta<k> blocks; default off "
+                         "leaves the cache byte-identical to static")
+    ap.add_argument("--delta-max-gap-s", type=float, default=DELTA_MAX_GAP_S,
+                    help="a delta never spans a timestamp break above this")
     ap.add_argument("--force", action="store_true",
                     help="rebuild even when the cache is fresh")
     ap.add_argument("--label-source", default=None,
@@ -608,12 +679,20 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     root = Path(args.root)
+    try:
+        delta_lags = parse_delta_lags(args.delta_lags)
+    except ValueError:
+        print(f"[cache] bad --delta-lags {args.delta_lags!r}")
+        return 2
     embedder, enc_path = _make_embedder(args.encoder, root,
                                         device=args.device, batch=args.batch)
     encoder_hash = sha256_file(enc_path) if enc_path else None
-    fsh = feature_schema_hash(encoder_dim(enc_path), picker=args.picker)
+    fsh = feature_schema_hash(encoder_dim(enc_path), picker=args.picker,
+                              delta_lags=delta_lags,
+                              delta_max_gap_s=args.delta_max_gap_s)
     print(f"[cache] schema={fsh} encoder={enc_path} "
-          f"(hash={encoder_hash}) normalizer={NORMALIZER_VERSION}")
+          f"(hash={encoder_hash}) normalizer={NORMALIZER_VERSION} "
+          f"delta_lags={list(delta_lags) or 'off'}")
 
     targets: list[tuple[Path, str, str]] = []   # (dir, session_id, label_source)
     if args.sessions:
@@ -661,7 +740,9 @@ def main(argv=None) -> int:
                 d, out_p, label_source=src, source_sha256=src_sha,
                 encoder_hash=encoder_hash, fsh=fsh, extract_fn=extract_fn,
                 embedder=embedder, stack=args.stack,
-                max_frames=args.max_frames)
+                max_frames=args.max_frames,
+                delta_lags=delta_lags,
+                delta_max_gap_s=args.delta_max_gap_s)
         except Exception as exc:
             results.append({"session_id": sid, "status": "error",
                             "reason": str(exc)})

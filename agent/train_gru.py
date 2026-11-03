@@ -54,6 +54,22 @@ button loss is per-button BCEWithLogits, no mutually-exclusive CE group.
 Total L = c_b * L_button + c_s * L_stick (+ c_t * L_trigger when a head
 exists), coefficients from the weights file (default 1.0 / 0.5 / 0.25).
 
+Stick head (T-124): single-frame frozen embeddings carry no stick signal
+(kbd probe: a linear head on delta features halves in-sample stick MAE vs
+static). Caches built with feature_cache --delta-lags carry
+emb_delta<k>/radar_delta<k> blocks; layouts gain a "+delta" suffix
+(emb+radar+delta = [emb|radar|per-lag emb_dk,radar_dk]) and the model takes
+the FULL feature matrix but splits it internally: the GRU/button head only
+ever sees the static prefix, while --stick-features
+{auto,static,delta,both} picks which column block is concatenated to the
+GRU hidden for the tanh axis head (auto = both when delta blocks exist,
+else static; delta requests degrade to static when the cache lacks delta
+blocks). --stick-loss controlled normalizes the stick SmoothL1 over rows
+with |lx|>eps or |ly|>eps only, so no-op frames stop diluting the stick
+gradient. Eval history reports per-axis corr, sign accuracy on controlled
+rows, mean prediction on controlled rows, and controlled stick MAE next to
+stick_mae.
+
 Outputs next to --out (default out/fc/bc/gru_w<W>_s<seed>.pt):
   <out>.pt        TorchScript of the best-val-epoch model (self-normalizing)
   <out>.json      run meta: args, split spec (+eval_rows for compare_bench),
@@ -101,6 +117,7 @@ L_BUTTON = 1.0
 L_STICK = 0.5
 L_TRIGGER = 0.25        # GPT item 7 -- wired when a trigger head exists
 EPS = 1e-8              # masked-normalize epsilon
+STICK_EPS = 0.15        # 'controlled' deadzone -- compare_bench parity
 SOURCE_WEIGHTS = REPO / "agent" / "source_weights.yaml"
 
 
@@ -157,6 +174,15 @@ def load_cache(path) -> dict:
                "path": str(p)}
         out["i"] = z["i"] if "i" in z else np.arange(len(out["t"]))
         out["emb"] = z["emb"].astype(np.float32) if "emb" in z else None
+        # T-124 delta blocks: emb_delta<k> / radar_delta<k> per lag k
+        out["emb_delta"] = {int(k[len("emb_delta"):]): z[k].astype(np.float32)
+                            for k in z.files if k.startswith("emb_delta")}
+        out["radar_delta"] = {int(k[len("radar_delta"):]):
+                              z[k].astype(np.float32)
+                              for k in z.files
+                              if k.startswith("radar_delta")}
+        out["delta_lags"] = tuple(sorted(
+            set(out["emb_delta"]) | set(out["radar_delta"])))
         # T-118 contract arrays (optional -- contract falls back to label
         # rows / human defaults when absent)
         if "observed_mask" in z:
@@ -169,26 +195,50 @@ def load_cache(path) -> dict:
 
 
 def feature_matrix(cache: dict, layout: str) -> np.ndarray:
-    """(N, F) per-frame feature rows. layout: emb+radar | emb | radar."""
-    if layout == "emb+radar":
+    """(N, F) per-frame feature rows. Base layouts: emb+radar | emb | radar;
+    a "+delta" suffix appends the T-124 per-lag delta blocks in ascending
+    lag order (emb_delta<k> then radar_delta<k> per k, sources matching the
+    base parts) -- the same block order the kbd delta probe verified."""
+    delta = layout.endswith("+delta")
+    base = layout[:-len("+delta")] if delta else layout
+    parts = []
+    if "emb" in base:
         if cache.get("emb") is None:
-            raise KeyError("layout 'emb+radar' requested but cache has no emb")
-        return np.concatenate([cache["emb"], cache["radar_feat"]], axis=1)
-    if layout == "emb":
-        if cache.get("emb") is None:
-            raise KeyError("layout 'emb' requested but cache has no emb")
-        return cache["emb"]
-    if layout == "radar":
-        return cache["radar_feat"]
-    raise ValueError(f"unknown feature layout {layout!r}")
+            raise KeyError(f"layout {layout!r} requested but cache has no emb")
+        parts.append(cache["emb"])
+    if "radar" in base:
+        parts.append(cache["radar_feat"])
+    if not parts:
+        raise ValueError(f"unknown feature layout {layout!r}")
+    if delta:
+        lags = sorted(set(cache.get("emb_delta") or {})
+                      | set(cache.get("radar_delta") or {}))
+        for k in lags:
+            if "emb" in base and k in (cache.get("emb_delta") or {}):
+                parts.append(cache["emb_delta"][k])
+            if "radar" in base and k in (cache.get("radar_delta") or {}):
+                parts.append(cache["radar_delta"][k])
+        if len(parts) == (1 if base in ("emb", "radar") else 2):
+            raise KeyError(f"layout {layout!r} requested but cache has no "
+                           "delta blocks")
+    return np.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
 
 
 def resolve_layout(cache: dict, want: str) -> str:
-    """Graceful fallback when a cache lacks embeddings (encoder=none runs):
-    emb+radar -> radar, emb -> radar. radar is always present."""
-    if want in ("emb+radar", "emb") and cache.get("emb") is None:
-        return "radar"
-    return want
+    """Graceful fallback when a cache lacks features: emb requests drop to
+    radar-only; "+delta" requests drop the delta suffix when the cache
+    carries no delta blocks for the requested parts. radar is always
+    present."""
+    delta = want.endswith("+delta")
+    base = want[:-len("+delta")] if delta else want
+    if "emb" in base and cache.get("emb") is None:
+        base = "radar"                      # emb part gone -> radar[-only]
+    if delta:
+        if "emb" in base and not cache.get("emb_delta"):
+            delta = False
+        if "radar" in base and not cache.get("radar_delta"):
+            delta = False
+    return base + ("+delta" if delta else "")
 
 
 # ------------------------------------------------------- windows / weights
@@ -320,7 +370,9 @@ def idx_to_spans(idxs) -> list[dict]:
 
 
 def masked_weighted_loss(logits, pred_a, b, a, wb, wa, *, pred_tr=None,
-                         eps: float = EPS, coefs=None):
+                         eps: float = EPS, coefs=None,
+                         stick_mode: str = "all",
+                         stick_eps: float = STICK_EPS):
     """GPT item 7 masked normalized loss over the last-step outputs:
 
       L = c_b * sum(wb*BCE(logits,b)) / (sum(wb)+eps)
@@ -330,6 +382,12 @@ def masked_weighted_loss(logits, pred_a, b, a, wb, wa, *, pred_tr=None,
     wb/wa are the full element weights m*c*w_j*w_row from element_weights().
     A head whose mask sums to zero contributes exactly 0 (0/eps). pred_tr is
     only passed when a trigger head exists -- the current model has none.
+
+    stick_mode (T-124): "all" = normalize over every observed row;
+    "controlled" = only rows with |true lx|>stick_eps or |true ly|>stick_eps
+    enter the stick numerator AND denominator, so no-op frames do not
+    dominate the axis head's gradient. Still mask-aware: an unobserved axis
+    contributes nothing either way.
     """
     import torch
     c_b, c_s, c_t = (coefs if coefs is not None
@@ -337,12 +395,39 @@ def masked_weighted_loss(logits, pred_a, b, a, wb, wa, *, pred_tr=None,
     bce = torch.nn.BCEWithLogitsLoss(reduction="none")
     sl1 = torch.nn.SmoothL1Loss(reduction="none")
     loss = c_b * ((bce(logits, b) * wb).sum() / (wb.sum() + eps))
-    loss = loss + c_s * ((sl1(pred_a, a[:, :2]) * wa[:, :2]).sum()
-                         / (wa[:, :2].sum() + eps))
+    wa_s = wa[:, :2]
+    if stick_mode == "controlled":
+        ctrl = ((a[:, 0].abs() > stick_eps)
+                | (a[:, 1].abs() > stick_eps)).to(wa_s.dtype)
+        wa_s = wa_s * ctrl.unsqueeze(1)
+    loss = loss + c_s * ((sl1(pred_a, a[:, :2]) * wa_s).sum()
+                         / (wa_s.sum() + eps))
     if pred_tr is not None:
         loss = loss + c_t * ((sl1(pred_tr, a[:, 2:4]) * wa[:, 2:4]).sum()
                              / (wa[:, 2:4].sum() + eps))
     return loss
+
+
+def stick_feature_mode(want: str, has_delta: bool) -> str:
+    """Resolved axis-head feature mode. auto = best available in the loaded
+    caches (both when delta blocks exist, else static); an explicit
+    delta/both request degrades to static when the cache lacks them."""
+    if want == "auto":
+        return "both" if has_delta else "static"
+    if want in ("delta", "both") and not has_delta:
+        return "static"
+    return want
+
+
+def stick_sel(mode: str, static_dim: int, input_dim: int) -> tuple:
+    """(lo, hi) input-column range concatenated to the GRU hidden for the
+    axis head: static -> the static prefix, delta -> the suffix after the
+    static prefix, both -> the full matrix."""
+    if mode == "delta":
+        return (static_dim, input_dim)
+    if mode == "both":
+        return (0, input_dim)
+    return (0, static_dim)                 # static (and fallback)
 
 
 class EarlyStop:
@@ -363,27 +448,44 @@ class EarlyStop:
 
 
 def build_model(input_dim: int, hidden: int = 128, layers: int = 2,
-                n_buttons: int = N_BUTTONS):
-    """GRU-BC policy: GRU(input->hidden x layers) -> per-step button logits +
-    tanh stick head. feat_mean/feat_std buffers normalize inside forward, so
-    the scripted checkpoint consumes raw cache features."""
+                n_buttons: int = N_BUTTONS, static_dim: int | None = None,
+                stick_sel=None):
+    """GRU-BC policy: GRU(static prefix->hidden x layers) -> per-step button
+    logits + tanh stick head over [hidden | selected feature columns].
+
+    T-124: the model consumes the FULL feature matrix but slices it
+    internally -- the GRU (and therefore the button head) only ever sees
+    x[:, :, :static_dim]; the axis head reads the GRU hidden concatenated
+    with x[:, :, stick_sel[0]:stick_sel[1]] (static / delta / both blocks
+    per --stick-features). feat_mean/feat_std buffers normalize inside
+    forward, so the scripted checkpoint consumes raw cache features."""
     import torch
     import torch.nn as nn
+    static_dim = int(static_dim or input_dim)
+    lo, hi = (stick_sel if stick_sel is not None else (0, static_dim))
+    axis_in = hidden + max(0, int(hi - lo))
 
     class Net(nn.Module):
+        __constants__ = ["static_dim", "stick_lo", "stick_hi"]
+
         def __init__(self):
             super().__init__()
-            self.gru = nn.GRU(input_dim, hidden, num_layers=layers,
+            self.static_dim = static_dim
+            self.stick_lo = lo
+            self.stick_hi = hi
+            self.gru = nn.GRU(static_dim, hidden, num_layers=layers,
                               batch_first=True)
             self.btn = nn.Linear(hidden, n_buttons)
-            self.axis = nn.Linear(hidden, 2)
+            self.axis = nn.Linear(axis_in, 2)
             self.register_buffer("feat_mean", torch.zeros(input_dim))
             self.register_buffer("feat_std", torch.ones(input_dim))
 
         def forward(self, x):
             x = (x - self.feat_mean) / self.feat_std
-            h, _ = self.gru(x)
-            return self.btn(h), torch.tanh(self.axis(h))
+            h, _ = self.gru(x[:, :, :self.static_dim])
+            ax_in = torch.cat(
+                [h, x[:, :, self.stick_lo:self.stick_hi]], dim=2)
+            return self.btn(h), torch.tanh(self.axis(ax_in))
 
     return Net()
 
@@ -392,37 +494,48 @@ def build_model(input_dim: int, hidden: int = 128, layers: int = 2,
 def ensure_caches(sessions, cache_dir, *, reuse: bool = True,
                   encoder_arg: str = "auto", root=None,
                   picker: str = "ballpicker", device=None, batch: int = 64,
-                  stack: int = fc.STACK, valid_fn=None, builder=None,
+                  stack: int = fc.STACK, delta_lags: tuple = (),
+                  delta_max_gap_s: float = fc.DELTA_MAX_GAP_S,
+                  accept_delta_lags=None, valid_fn=None, builder=None,
                   quiet: bool = False) -> list[dict]:
     """Resolve one cache npz per session via the T-109 layer.
 
     reuse (default True): a cache is reused only when feature_cache.cache_valid
     passes on every pinned hash (schema+encoder+source+normalizer); otherwise
     the session's cache is rebuilt through fc.build_session_cache with the same
-    extractor/embedder the T-109 CLI uses. valid_fn/builder are injectable for
-    tests -- production uses the real layer.
+    extractor/embedder the T-109 CLI uses. delta_lags is the T-124 build
+    schema; accept_delta_lags lists EXTRA lag sets whose schema hash is also
+    acceptable for reuse (--stick-features auto honours both delta and
+    static caches). valid_fn/builder are injectable for tests -- production
+    uses the real layer.
     """
     root = Path(root) if root else REPO
     embedder = enc_path = None
-    fsh = encoder_hash = None
+    fshs = encoder_hash = None
 
     def _resolve_encoder():
-        nonlocal embedder, enc_path, fsh, encoder_hash
-        if fsh is None:
+        nonlocal embedder, enc_path, fshs, encoder_hash
+        if fshs is None:
             embedder, enc_path = fc._make_embedder(encoder_arg, root,
                                                    device=device, batch=batch)
             encoder_hash = fc.sha256_file(enc_path) if enc_path else None
-            fsh = fc.feature_schema_hash(fc.encoder_dim(enc_path),
-                                         picker=picker)
-        return fsh, encoder_hash
+            dim = fc.encoder_dim(enc_path)
+            variants = [tuple(delta_lags)] + [
+                tuple(l) for l in (accept_delta_lags or ())
+                if tuple(l) != tuple(delta_lags)]
+            fshs = [fc.feature_schema_hash(dim, picker=picker, delta_lags=l,
+                                           delta_max_gap_s=delta_max_gap_s)
+                    for l in variants]
+        return fshs, encoder_hash
 
     def _default_builder(**kw):
-        fsh_, eh_ = _resolve_encoder()
+        fshs_, eh_ = _resolve_encoder()
         return fc.build_session_cache(
             kw["session_dir"], kw["out_path"], label_source=kw["label_source"],
-            source_sha256=kw["source_sha256"], encoder_hash=eh_, fsh=fsh_,
+            source_sha256=kw["source_sha256"], encoder_hash=eh_, fsh=fshs_[0],
             extract_fn=fc._radar_extract_fn(picker), embedder=embedder,
-            stack=stack)
+            stack=stack, delta_lags=delta_lags,
+            delta_max_gap_s=delta_max_gap_s)
 
     results = []
     for s in sessions:
@@ -435,9 +548,11 @@ def ensure_caches(sessions, cache_dir, *, reuse: bool = True,
             if valid_fn is not None:
                 ok = bool(valid_fn(out_p, session_id=sid))
             else:
-                fsh_, eh_ = _resolve_encoder()
-                ok = fc.cache_valid(out_p, session_id=sid, fsh=fsh_,
-                                    encoder_hash=eh_, source_sha256=src_sha)
+                fshs_, eh_ = _resolve_encoder()
+                ok = any(fc.cache_valid(out_p, session_id=sid, fsh=h,
+                                        encoder_hash=eh_,
+                                        source_sha256=src_sha)
+                         for h in fshs_)
         if ok:
             results.append({"id": sid, "cache": str(out_p), "status": "reused"})
             if not quiet:
@@ -445,7 +560,8 @@ def ensure_caches(sessions, cache_dir, *, reuse: bool = True,
             continue
         b = builder or _default_builder
         meta = b(session_dir=d, out_path=out_p, session_id=sid,
-                 label_source=src, source_sha256=src_sha)
+                 label_source=src, source_sha256=src_sha,
+                 delta_lags=delta_lags)
         results.append({"id": sid, "cache": str(out_p),
                         "status": meta.get("status", "built"),
                         "meta": meta})
@@ -455,16 +571,22 @@ def ensure_caches(sessions, cache_dir, *, reuse: bool = True,
 
 
 # --------------------------------------------------------------- train core
-def _val_eval(model, mats, segs, buttons, axes, mask_b, mask_a, device):
+def _val_eval(model, mats, segs, buttons, axes, mask_b, mask_a, device,
+              stick_mode: str = "all", stick_eps: float = STICK_EPS):
     """Teacher-forced per-frame pass over the val segments (hidden starts
     empty per segment -- deployment-realistic). Returns (masked_loss,
-    masked_button_acc): only observed dims count, mask-only weights (no
-    confidence/source/no-op scaling on val)."""
+    masked_button_acc, stick_stats): only observed dims count, mask-only
+    weights (no confidence/source/no-op scaling on val). stick_stats is the
+    T-124 axis battery: masked MAE (all + controlled rows), per-axis
+    Pearson corr, sign accuracy and mean prediction on controlled rows --
+    the numbers the blind-stick diagnosis is judged on."""
     import torch
     bce = torch.nn.BCEWithLogitsLoss(reduction="none")
     sl1 = torch.nn.SmoothL1Loss(reduction="none")
     model.eval()
     bsum = bden = asum = aden = hits = obs = 0.0
+    ctl_sum = ctl_den = 0.0
+    pa_l, ta_l, ma_l = [], [], []
     with torch.no_grad():
         for si, s, e in segs:
             x = torch.from_numpy(mats[si][s:e]).unsqueeze(0).to(device)
@@ -475,14 +597,52 @@ def _val_eval(model, mats, segs, buttons, axes, mask_b, mask_a, device):
             ma = torch.from_numpy(mask_a[si][s:e]).unsqueeze(0).to(device)
             bsum += float((bce(logits, b) * mb).sum().item())
             bden += float(mb.sum().item())
-            asum += float((sl1(pred, a[:, :, :2]) * ma[:, :, :2]).sum().item())
-            aden += float(ma[:, :, :2].sum().item())
+            ma2 = ma[:, :, :2]
+            err = sl1(pred, a[:, :, :2])
+            asum += float((err * ma2).sum().item())
+            aden += float(ma2.sum().item())
+            ctrl = ((a[:, :, 0].abs() > stick_eps)
+                    | (a[:, :, 1].abs() > stick_eps)).to(ma2.dtype)
+            ctl_el = ctrl.unsqueeze(2) * ma2
+            ctl_sum += float((err * ctl_el).sum().item())
+            ctl_den += float(ctl_el.sum().item())
             hits += int((((torch.sigmoid(logits) > 0.5) == (b > 0.5))
                          & (mb > 0.5)).sum().item())
             obs += float((mb > 0.5).sum().item())
+            pa_l.append(pred[0].cpu().numpy())
+            ta_l.append(a[0, :, :2].cpu().numpy())
+            ma_l.append(ma2[0].cpu().numpy())
+    stick_den = ctl_den if stick_mode == "controlled" else aden
     vloss = (L_BUTTON * bsum / max(EPS, bden)
-             + L_STICK * asum / max(EPS, aden))
-    return vloss, hits / max(1.0, obs)
+             + L_STICK * (ctl_sum if stick_mode == "controlled" else asum)
+             / max(EPS, stick_den))
+    stats = {"stick_mae": asum / max(EPS, aden),
+             "stick_mae_ctl": ctl_sum / max(EPS, ctl_den)}
+    if pa_l:
+        pa = np.concatenate(pa_l, axis=0)
+        ta = np.concatenate(ta_l, axis=0)
+        ma = np.concatenate(ma_l, axis=0) > 0.5
+        ctrl_rows = (np.abs(ta[:, 0]) > stick_eps) \
+            | (np.abs(ta[:, 1]) > stick_eps)
+        stats["n_rows"] = int(len(ta))
+        stats["n_ctrl"] = int(ctrl_rows.sum())
+        for j, name in ((0, "lx"), (1, "ly")):
+            obs_j = ma[:, j]
+            pj, tj = pa[obs_j, j], ta[obs_j, j]
+            if len(tj) > 1 and pj.std() > 0 and tj.std() > 0:
+                stats[f"stick_corr_{name}"] = float(np.corrcoef(pj, tj)[0, 1])
+            else:
+                stats[f"stick_corr_{name}"] = 0.0
+            ctl_j = obs_j & (np.abs(ta[:, j]) > stick_eps)
+            if ctl_j.any():
+                stats[f"stick_sign_{name}"] = float(
+                    (np.sign(pa[ctl_j, j]) == np.sign(ta[ctl_j, j])).mean())
+            else:
+                stats[f"stick_sign_{name}"] = 0.0
+            mp = obs_j & ctrl_rows
+            stats[f"stick_mpred_ctl_{name}"] = float(
+                pa[mp, j].mean()) if mp.any() else 0.0
+    return vloss, hits / max(1.0, obs), stats
 
 
 def _state_fingerprint(split_spec: dict) -> str:
@@ -520,10 +680,22 @@ def train(cfg, *, _ensure_caches=None) -> dict:
 
     root = Path(manifest.get("root") or cfg.root)
     ensure = _ensure_caches or ensure_caches
+    # T-124 stick plan: which cache schema to require/accept, then which
+    # feature blocks feed the axis head.
+    lags = fc.parse_delta_lags(getattr(cfg, "delta_lags", None))
+    accept = None
+    if cfg.stick_features in ("delta", "both"):
+        lags = lags or fc.DEFAULT_DELTA_LAGS
+    elif cfg.stick_features == "auto":
+        lags = lags or fc.DEFAULT_DELTA_LAGS
+        accept = (lags, ())                # delta cache or static cache
     got = ensure(sessions, cfg.cache_dir or (root / "data" / "feature_cache"),
                  reuse=cfg.reuse_cache, encoder_arg=cfg.encoder, root=root,
                  device=(cfg.device if cfg.device != "auto" else None),
-                 batch=cfg.cache_batch)
+                 batch=cfg.cache_batch, delta_lags=lags,
+                 delta_max_gap_s=getattr(cfg, "delta_max_gap_s",
+                                         fc.DELTA_MAX_GAP_S),
+                 accept_delta_lags=accept)
     caches = {}
     for row in got:
         if row["status"] in ("reused", "built", "rebuilt_stale"):
@@ -535,11 +707,21 @@ def train(cfg, *, _ensure_caches=None) -> dict:
     if missing:
         raise SystemExit(f"[abort] no usable cache for session(s): {missing}")
 
-    layout = cfg.features
+    want = cfg.features
+    if cfg.stick_features != "static" and not want.endswith("+delta"):
+        want += "+delta"
+    layout = want
     for s in sessions:
         layout = resolve_layout(caches[s["id"]], layout)
+    stick_mode_feat = stick_feature_mode(cfg.stick_features,
+                                         "+delta" in layout)
+    if cfg.stick_features in ("delta", "both") \
+            and stick_mode_feat == "static":
+        print(f"[stick] {cfg.stick_features} requested but resolved caches "
+              f"carry no delta blocks -> static axis features")
     if layout != cfg.features:
-        print(f"[features] {cfg.features} unavailable -> {layout}")
+        print(f"[features] {cfg.features} -> {layout} "
+              f"(stick={stick_mode_feat})")
     # ---------------- contract: masks/conf/source per row ----------------
     sw_path = getattr(cfg, "source_weights", None)
     sw = dc.load_source_weights(sw_path)
@@ -556,6 +738,14 @@ def train(cfg, *, _ensure_caches=None) -> dict:
     for s in sessions:
         c = caches[s["id"]]
         mats.append(feature_matrix(c, layout))
+        if mats[-1].shape[1] != mats[0].shape[1] \
+                or ("+delta" in layout
+                    and c["delta_lags"] != caches[sessions[0]["id"]]
+                    .get("delta_lags")):
+            raise SystemExit(
+                f"[abort] feature width/lag mismatch: {s['id']} "
+                f"{mats[-1].shape[1]} vs {mats[0].shape[1]} "
+                f"(lags={c.get('delta_lags')})")
         buttons.append(c["labels_buttons"])
         ax = c["labels_axes"]
         if ax.shape[1] < 4:                    # older 2-col caches
@@ -676,8 +866,14 @@ def train(cfg, *, _ensure_caches=None) -> dict:
 
     device = (cfg.device if cfg.device != "auto"
               else ("cuda" if torch.cuda.is_available() else "cpu"))
-    model = build_model(mats[0].shape[1], hidden=cfg.hidden, layers=cfg.layers,
-                        n_buttons=buttons[0].shape[1]).to(device)
+    c0 = caches[sid_of[0]]
+    static_dim = feature_matrix(
+        c0, layout[:-len("+delta")] if layout.endswith("+delta")
+        else layout).shape[1]
+    ax_sel = stick_sel(stick_mode_feat, static_dim, mats[0].shape[1])
+    model = build_model(mats[0].shape[1], hidden=cfg.hidden,
+                        layers=cfg.layers, n_buttons=buttons[0].shape[1],
+                        static_dim=static_dim, stick_sel=ax_sel).to(device)
     model.feat_mean.data = torch.from_numpy(mean).to(device)
     model.feat_std.data = torch.from_numpy(std).to(device)
 
@@ -717,7 +913,8 @@ def train(cfg, *, _ensure_caches=None) -> dict:
     start_epoch = 0
     history = []
     cfg_fp = {"window": cfg.window, "hidden": cfg.hidden, "layers": cfg.layers,
-              "features": layout, "split_fp": _state_fingerprint(split_spec)}
+              "features": layout, "split_fp": _state_fingerprint(split_spec),
+              "stick": stick_mode_feat, "stick_loss": cfg.stick_loss}
     if cfg.resume:
         st = torch.load(cfg.resume, map_location=device, weights_only=False)
         if st.get("cfg_fp") != cfg_fp:
@@ -749,7 +946,8 @@ def train(cfg, *, _ensure_caches=None) -> dict:
             with torch.autocast("cuda", enabled=amp):
                 logits, pred = model(x)
                 loss = masked_weighted_loss(logits[:, -1], pred[:, -1],
-                                            b, a, wb, wa, coefs=head_coefs)
+                                            b, a, wb, wa, coefs=head_coefs,
+                                            stick_mode=cfg.stick_loss)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -758,11 +956,14 @@ def train(cfg, *, _ensure_caches=None) -> dict:
             scaler.update()
             sched.step()
             run += loss.item()
-        vloss, vacc = _val_eval(model, mats, va_segs, buttons, axes,
-                                mask_b_f, mask_a_f, device)
+        vloss, vacc, stick_stats = _val_eval(
+            model, mats, va_segs, buttons, axes, mask_b_f, mask_a_f, device,
+            stick_mode=cfg.stick_loss)
         row = {"epoch": ep + 1,
                "train_loss": round(run / max(1, len(loader)), 4),
                "val_loss": round(vloss, 4), "val_button_acc": round(vacc, 4),
+               **{k: round(v, 4) if isinstance(v, float) else v
+                  for k, v in stick_stats.items()},
                "seconds": round(time.time() - t0, 1)}
         history.append(row)
         print(json.dumps(row))
@@ -796,6 +997,10 @@ def train(cfg, *, _ensure_caches=None) -> dict:
             "seed": seed, "seeds_plan": list(SEEDS),
             "window": cfg.window, "hidden": cfg.hidden, "layers": cfg.layers,
             "input_dim": int(mats[0].shape[1]), "feature_layout": layout,
+            "stick": {"features": cfg.stick_features,
+                      "mode": stick_mode_feat, "sel": list(ax_sel),
+                      "static_dim": int(static_dim),
+                      "delta_lags": list(lags), "loss": cfg.stick_loss},
             "normalizer_version": fc.NORMALIZER_VERSION,
             "normalizer": {"mean": mean.tolist(), "std": std.tolist()},
             "manifest": str(manifest_path), "manifest_sha256": manifest_sha,
@@ -822,6 +1027,8 @@ def train(cfg, *, _ensure_caches=None) -> dict:
                      "segments": {"train": len(tr_segs), "val": len(va_segs)}},
             "history": history, "epochs_completed": epochs_done,
             "best_val_loss": round(stop.best, 4),
+            "eval": (min(history, key=lambda r: r["val_loss"])
+                     if history else {}),
             "exported": str(out), "state": str(state_path)}
     out.with_suffix(".json").write_text(json.dumps(meta, indent=2),
                                         encoding="utf-8")
@@ -854,8 +1061,26 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--gap-val-session", default=None)
     ap.add_argument("--max-gap-s", type=float, default=MAX_GAP_S,
                     help="timestamp gaps above this break a segment")
-    ap.add_argument("--features", choices=["emb+radar", "emb", "radar"],
+    ap.add_argument("--features", choices=["emb+radar", "emb", "radar",
+                                           "emb+radar+delta", "emb+delta",
+                                           "radar+delta"],
                     default="emb+radar")
+    ap.add_argument("--stick-features",
+                    choices=["auto", "static", "delta", "both"],
+                    default="auto",
+                    help="which feature blocks feed the axis head (T-124); "
+                         "the button head always uses static features")
+    ap.add_argument("--delta-lags", default=None,
+                    help="comma lags for the T-124 delta cache schema "
+                         "(default: 1,2,4,8 whenever a delta/both/auto "
+                         "stick plan needs a build)")
+    ap.add_argument("--delta-max-gap-s", type=float,
+                    default=fc.DELTA_MAX_GAP_S,
+                    help="a delta never spans a timestamp break above this")
+    ap.add_argument("--stick-loss", choices=["all", "controlled"],
+                    default="controlled",
+                    help="stick SmoothL1 normalization: controlled = only "
+                         "rows with |lx|>eps or |ly|>eps count (T-124)")
     ap.add_argument("--window", type=int, default=32,
                     help="temporal window (16 = single ablation per GPT 4)")
     ap.add_argument("--hidden", type=int, default=128)

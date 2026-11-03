@@ -1,7 +1,7 @@
 {
   "meta": {
     "project": "NitroGen-main",
-    "updated": "2026-11-01",
+    "updated": "2026-11-03",
     "milestone": "M0",
     "worktrees_root": "E:/NitroGen-main-worktrees",
     "prompts_root": "E:/NitroGen-main-worktrees/_prompts",
@@ -208,10 +208,11 @@
     },
     {
       "id": "T-125",
-      "status": "running",
+      "status": "done",
       "owner": "devin",
       "worktree": "E:/NitroGen-main-worktrees/T-125",
-      "title": "Hybrid movement controller: radar-driven lstick + BC buttons"
+      "title": "Hybrid movement controller: radar-driven lstick + BC buttons",
+      "note": "merged b896462; follow-up T-126 attack_dir voting + press_ball merged 23547eb"
     }
   ],
   "backlog": []

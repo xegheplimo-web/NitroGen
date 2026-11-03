@@ -1110,3 +1110,24 @@ trên toàn bộ 21 class. Gate "macro-F1 ≥ 0.75" chỉ có nghĩa khi mỗi c
 **Trạng thái**: hybrid movement (T-125 + T-126 fix) đã merge; A/B live chờ FC Online mở (game đóng lúc
 03/11 07:xx). Bench champion qua per-frame CNN bị treo trên val 20k → dùng helper GRU-only
 `out/fc/kbd_trial/gru_bench.py`.
+
+## D-60 (03/11) — 10 fps làm mất cú bấm: rebuild lane keyboard ở 30 fps
+
+**Đo từ `keys.jsonl` 4 phiên (VERIFIED)**: thời gian giữ phím trung vị **126–150 ms**; **49–64%** cú bấm
+ngắn hơn 150 ms; **17–25%** ngắn hơn 100 ms. Ở 10 fps (100 ms/frame) các cú bấm đó là gai 0–1 frame →
+event recall bị chặn từ đầu (SOUTH 0.37, LT 0.45, NORTH/RS/BACK = 0 dù prob max < 0.2).
+
+**Thí nghiệm loại trừ**:
+- Rare-weight 4× (NORTH/RS/BACK): spam giảm 0.206→0.038 nhưng recall SOUTH 0.37→0.11; các nút hiếm vẫn 0
+  → không phải class weight.
+- Calibrate ngưỡng từng nút (calib nửa đầu val, đo nửa sau): SOUTH F1 0.17→**0.43**, LT 0.37→**0.47**,
+  EAST 0.69; NORTH/RS/BACK vẫn 0 → không phải ngưỡng, model không có tín hiệu.
+
+**Kết luận**: nút thắt là **độ phân giải thời gian của cache train (10 fps)**, không phải volume/weight/ngưỡng.
+
+**Hành động**: `scripts/kbd_sessions_30fps.py` — extract `frames30/` từ `video.mp4` (`-fps_mode
+passthrough`, ffmpeg 9.0.1), dataset 30 fps, `feature_cache --force`, lưu
+`data/feature_cache/human/<id>_30fps.npz`. Sau đó train lại + đo event-level per button.
+
+**Bài học vận hành**: ffmpeg 9.x bỏ `-vsync 0` (dùng `-fps_mode passthrough`); và ffmpeg native không đọc
+được path MSYS `/c/...` — truyền path `C:/...`.

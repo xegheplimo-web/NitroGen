@@ -56,7 +56,8 @@ RT_ID = BUTTON_ACTION_TOKENS.index("RIGHT_TRIGGER")
 @dataclass
 class CoreConfig:
     """Every tunable the pure decision path uses; mirrors the live CLI flags."""
-    thresh: dict = field(default_factory=dict)   # token -> sigmoid cut (--thresholds)
+    thresh: dict = field(default_factory=dict)   # token -> sigmoid cut (--thresholds
+                                                 # / --button-thresholds, T-128)
     button_threshold: float = 0.5                # fallback cut (--button-threshold)
     stick_threshold: float = 0.25                # deadzone on the smoothed stick
     stick_ema: float = 0.4                       # EMA factor; 0 = raw model output
@@ -85,6 +86,14 @@ class PlayCore:
 
     def __init__(self, cfg: CoreConfig | None = None, dc=None, overlay=None):
         self.cfg = cfg or CoreConfig()
+        # T-128: cfg.thresh is the optional per-button cut map (--thresholds /
+        # --button-thresholds). Fail closed on any name outside the 21-action
+        # vocabulary -- a typo'd token would otherwise sit in the map forever
+        # as a silent no-op (button_thresholds.load enforces the same rule for
+        # the file path; this catches hand-built CoreConfigs).
+        unknown = sorted(set(self.cfg.thresh) - set(BUTTON_ACTION_TOKENS))
+        if unknown:
+            raise ValueError(f"CoreConfig.thresh has unknown action tokens: {unknown}")
         self.dc = dc
         self.overlay = overlay
         self.hold: dict[str, int] = {}

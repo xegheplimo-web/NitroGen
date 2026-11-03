@@ -175,8 +175,12 @@ def _ball_choose(cands: list) -> dict | None:
     """Static preference inside the pool: bright tier first (the ball is whiter
     than grass marks), then the legacy smallest-(area, x, y) key."""
     bright = [bl for bl in cands if min(bl["r"], bl["g"], bl["b"]) >= BALL_BRIGHT_RGB]
-    tier = bright or cands
-    return min(tier, key=lambda bl: (bl["area"], bl["x"], bl["y"])) if tier else None
+    # T-136: bright is a REQUIREMENT, not a preference. Live evidence
+    # (out/fc/live_20261103_gru2, 941 frames): the old `bright or cands` fallback
+    # locked onto a dull area-5 blob (rgb 163,174,155) at a fixed (0.16,0.54) in
+    # 53% of frames -- a static pitch mark -- and movement steered there all match.
+    # No bright candidate now means "no ball", which the overlay treats as idle.
+    return min(bright, key=lambda bl: (bl["area"], bl["x"], bl["y"])) if bright else None
 
 
 def pick_ball(blobs: list) -> dict | None:

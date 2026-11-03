@@ -56,7 +56,7 @@ except Exception:  # pragma: no cover
     CaptureGuard = None
 
 try:  # radar minimap -> low-dim blob state for logging/aux supervision (research_upgrade §3)
-    from radar import extract as radar_extract, BallPicker
+    from radar import extract as radar_extract, BallPicker, crop_radar
 except Exception:  # pragma: no cover
     radar_extract = BallPicker = None
 
@@ -219,6 +219,9 @@ def main() -> int:
                     help="EMA smoothing on the predicted stick, 0 = off (raw model output). Per-frame "
                          "outputs jitter direction; a short EMA is the cheap version of the sticky/"
                          "committed actions GRF and ACT rely on (0.4 @12fps ~ 130 ms lag)")
+    ap.add_argument("--radar-dump", type=int, default=0, metavar="N",
+                    help="save the NATIVE-resolution radar crop every N frames to "
+                         "<record>/radar_crops/ (detector work; 0 = off)")
     ap.add_argument("--sprint-assist", action="store_true",
                     help="hold RT while chasing an off-ball (T-134; the BC policy "
                          "never presses sprint)")
@@ -394,6 +397,7 @@ def main() -> int:
             print(f"[abort] gru encoder: {exc}")
             return 2
         gru_picker = BallPicker()
+        rr_picker = BallPicker()   # T-135: overlay/movement/defense ball track
         print(f"[pad] gru-live encoder={gru_pol.encoder_path} "
               f"input_dim={gru_pol.row_dim} layout={gru_pol.layout!r}",
               flush=True)
@@ -644,6 +648,10 @@ def main() -> int:
                 stats["skipped"] += 1
                 core.reset()
                 pad.reset()
+                if gru_pol is not None and gru_picker is not None:
+                    gru_picker.reset()   # T-135: a pause invalidates ball history
+                if "rr_picker" in locals() and rr_picker is not None:
+                    rr_picker.reset()
                 if not args.dry_run:
                     pad.update()
                 if skipper is not None:
@@ -683,7 +691,21 @@ def main() -> int:
             rr_age = None
             if radar_extract is not None and (radar_fp is not None or overlay is not None):
                 _rr_t = time.perf_counter()
-                rr = radar_extract(frame)
+                # T-135: the overlay/movement/defense radar MUST use the temporal
+                # BallPicker too. Calling extract() without a picker falls back to
+                # stateless pick_ball, which locked onto a static pitch mark at
+                # (0.16, 0.54) in 53% of a real round (out/fc/live_20261103_gru2) —
+                # movement then steered to that phantom spot all match long.
+                rr = radar_extract(frame, picker=rr_picker)
+                if args.radar_dump and frames % args.radar_dump == 0:
+                    # T-137: keep native-res crops so the ball detector can be tuned
+                    # offline. The 256x256 video is too small to design anything on.
+                    _cd = out / "radar_crops"
+                    _cd.mkdir(parents=True, exist_ok=True)
+                    try:
+                        cv2.imwrite(str(_cd / f"{frames:05d}.png"), crop_radar(frame))
+                    except Exception as exc:      # never let a debug dump kill the run
+                        print(f"[pad] radar-dump failed: {exc}", flush=True)
                 rr_age = (time.perf_counter() - _rr_t) * 1000.0
             st.tick("radar")
             # Functional core: thresholds -> min-hold -> stick EMA/deadzone -> rule overlay.

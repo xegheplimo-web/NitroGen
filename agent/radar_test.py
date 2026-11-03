@@ -40,8 +40,13 @@ def grey_mark(x, y, area=6):
 
 
 def s3dc1_mark(x, y, area=8):
-    """s3dc1 pitch-mark signature: area ~8, washed grey-green (min-rgb ~150)."""
-    return blob(x, y, area, 165, 175, 150)
+    """s3dc1 pitch-mark signature: area ~8, washed grey-green.
+
+    T-136 raised the pickable floor to the bright tier (min-rgb >= 165), so the
+    temporal tests use a mark that *is* bright enough to be a candidate -- that
+    is the only way to exercise rejection of a stationary-but-plausible dot.
+    """
+    return blob(x, y, area, 172, 180, 166)
 
 
 def ball_blob(x, y, area=10, rgb=(225, 230, 220)):
@@ -50,9 +55,9 @@ def ball_blob(x, y, area=10, rgb=(225, 230, 220)):
 
 
 def dim_ball(x, y, area=11):
-    """A washed-out ball detection: dim (min-rgb ~150), larger than a mark --
-    only temporal/tracking rules can prefer it over a pitch mark."""
-    return blob(x, y, area, 160, 170, 150)
+    """A washed-out ball detection: just above the bright floor (min-rgb ~166),
+    larger than a mark -- only temporal/tracking rules can prefer it over a mark."""
+    return blob(x, y, area, 174, 180, 168)
 
 
 def frame(*extra):
@@ -73,12 +78,17 @@ class TestPickBallStateless(unittest.TestCase):
         self.assertAlmostEqual(pick["y"], 0.45)
 
     def test_size_floor_rejects_small_grey_blob(self):
-        """Area 5-7 grey blobs (pitch marks) are below the size floor."""
+        """Area 5-7 grey blobs (pitch marks) are below the size floor.
+
+        T-136: a washed grey blob above the floor is no longer a fallback pick
+        either -- live data showed that fallback locking a static mark for 53%
+        of a round. Only the bright tier is pickable now.
+        """
         blobs = frame(grey_mark(0.4742, 0.1162, area=7),
                       blob(0.3, 0.6, 9, 160, 170, 150))
-        pick = radar.pick_ball(blobs)
-        self.assertIsNotNone(pick)
-        self.assertAlmostEqual(pick["x"], 0.3)
+        self.assertIsNone(radar.pick_ball(blobs))
+        blobs.append(ball_blob(0.3, 0.6, area=9))
+        self.assertAlmostEqual(radar.pick_ball(blobs)["x"], 0.3)
 
     def test_tiny_saturated_blob_is_still_ball(self):
         """A *saturated white* speck < area 8 survives the floor -- the real ball
@@ -91,7 +101,7 @@ class TestPickBallStateless(unittest.TestCase):
     def test_brightness_tier_prefers_white_over_grey(self):
         """Two band candidates: the grey-green one (min-rgb ~150) must lose to a
         saturated-white one even when the grey one is smaller."""
-        blobs = frame(s3dc1_mark(0.4, 0.5, area=8), ball_blob(0.6, 0.5, area=11))
+        blobs = frame(grey_mark(0.4, 0.5, area=8), ball_blob(0.6, 0.5, area=11))
         pick = radar.pick_ball(blobs)
         self.assertAlmostEqual(pick["x"], 0.6)
 
@@ -163,7 +173,7 @@ class TestBallPickerTemporal(unittest.TestCase):
         p = self.picker()
         p.pick(frame(dim_ball(0.5, 0.5)), t=0.0)
         # next frame: ball moved a little; a smaller distractor far away appears
-        far = blob(0.9, 0.9, 8, 160, 170, 150)
+        far = blob(0.9, 0.9, 8, 176, 180, 168)
         pick = p.pick(frame(dim_ball(0.55, 0.5), far), t=0.1)
         self.assertIsNotNone(pick)
         self.assertAlmostEqual(pick["x"], 0.55)
@@ -174,7 +184,7 @@ class TestBallPickerTemporal(unittest.TestCase):
         p = self.picker()
         p.pick(frame(dim_ball(0.5, 0.5)), t=0.0)
         pick = p.pick(frame(dim_ball(0.55, 0.5),
-                            blob(0.9, 0.9, 8, 160, 170, 150)), t=10.0)
+                            blob(0.9, 0.9, 8, 176, 180, 168)), t=10.0)
         self.assertIsNotNone(pick)
         self.assertAlmostEqual(pick["x"], 0.9)   # smallest-area rule, track expired
 

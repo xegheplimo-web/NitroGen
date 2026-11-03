@@ -22,11 +22,13 @@ try:
         OverlayConfig, RuleOverlay, resolve_overlay_mode)
     from agent.defense_controller import DefenseConfig, DefenseController
     from agent.setpiece_controller import SetPieceConfig, SetPieceController
+    from agent.movement_controller import MovementConfig, MovementController
     from agent.play_core import ACTIVE_IDS, CoreConfig, PlayCore
 except ImportError:  # direct run from agent/
     from rule_overlay import OverlayConfig, RuleOverlay, resolve_overlay_mode
     from defense_controller import DefenseConfig, DefenseController
     from setpiece_controller import SetPieceConfig, SetPieceController
+    from movement_controller import MovementConfig, MovementController
     from play_core import ACTIVE_IDS, CoreConfig, PlayCore
 
 LB = "LEFT_SHOULDER"
@@ -88,9 +90,30 @@ class FakeSetPiece:
                 "flags": {}, "detail": {}}
 
 
-def overlay(mode="active", defense=None, setpiece=None, **cfg_kw):
+class FakeMovement:
+    """Duck-typed MovementController — canned lstick decision, records calls."""
+
+    def __init__(self, mode="attack", lstick=(0.8, 0.0), reason="chase_ball"):
+        self.mode, self.lstick, self.reason = mode, lstick, reason
+        self.calls = []
+
+    def decide(self, ball=None, own=(), opp=(), marker=(), age_ms=None,
+               gate_on_pitch=True):
+        self.calls.append({"ball": ball, "own": list(own or []),
+                           "opp": list(opp or []),
+                           "marker": list(marker or []),
+                           "age_ms": age_ms,
+                           "gate_on_pitch": bool(gate_on_pitch)})
+        return {"lstick": tuple(self.lstick), "reason": self.reason,
+                "mode": self.mode, "target": None, "dist": None,
+                "attack_dir": 1, "marker": None, "ball": None, "n_opp": 0}
+
+
+def overlay(mode="active", defense=None, setpiece=None, movement=None,
+            **cfg_kw):
     cfg = OverlayConfig(mode=mode, **cfg_kw)
-    return RuleOverlay(defense=defense, setpiece=setpiece, cfg=cfg)
+    return RuleOverlay(defense=defense, setpiece=setpiece, movement=movement,
+                       cfg=cfg)
 
 
 def core_with(ov, **kw):
@@ -434,6 +457,139 @@ class TestRealControllers(unittest.TestCase):
                      radar_state=radar([MARKER], BALL_FAR), radar_age_ms=0.0)
         self.assertIn(LB, cmd.buttons)
         self.assertIn(LB, cmd.held)          # ~2 frames ≈ 166 ms >= tap_ms=120
+
+
+# ------------------------------------------------- movement source (T-125)
+#
+# lstick is its own arbitration channel: setpiece > defense > movement > bc,
+# exactly one owner per tick. When the overlay owns the whole tick the stick
+# is neutral ("owned_tick"); when nobody owns it the movement decision wins;
+# when movement idles the BC stick is used verbatim ("bc_stick_fallback").
+
+class TestMovementChannel(unittest.TestCase):
+    def test_movement_steers_while_bc_keeps_buttons(self):
+        ov = overlay(defense=FakeDefense(), setpiece=FakeSetPiece(),
+                     movement=FakeMovement(lstick=(0.7, -0.3)),
+                     movement_mode="active")
+        row = ov.step(10.0, bc_buttons=["EAST"], bc_lstick=(0.2, 0.1),
+                      radar_state=radar([MARKER], BALL_FAR), radar_age_ms=0.0)
+        self.assertEqual(row["src"], "bc")            # button channel: BC
+        self.assertEqual(row["lstick_src"], "overlay:movement")
+        self.assertEqual(row["lstick"], [0.7, -0.3])
+        self.assertFalse(row["applied"])               # no button takeover
+        self.assertTrue(row["lstick_applied"])         # but the stick IS ours
+
+    def test_setpiece_owned_tick_neutralises_stick(self):
+        # an engaged FSM owns the WHOLE tick — movement must not steer
+        # underneath it even though its decision is still computed+logged.
+        ov = overlay(movement=FakeMovement(lstick=(0.7, 0.0)),
+                     setpiece=FakeSetPiece("DETECT", "none", []),
+                     movement_mode="active")
+        row = ov.step(10.0, bc_buttons=[], bc_lstick=(0.2, 0.1),
+                      radar_state=radar([MARKER], BALL_FAR), radar_age_ms=0.0)
+        self.assertEqual((row["src"], row["lstick_src"]),
+                         ("overlay:setpiece", "overlay:setpiece"))
+        self.assertEqual(row["lstick"], [0.0, 0.0])
+        self.assertEqual(row["lstick_reason"], "owned_tick")
+        self.assertEqual(row["movement"]["mode"], "attack")  # still decided
+
+    def test_defense_owned_tick_neutralises_stick(self):
+        ov = overlay(defense=FakeDefense("switch"),
+                     movement=FakeMovement(lstick=(0.7, 0.0)),
+                     movement_mode="active")
+        row = ov.step(10.0, bc_buttons=[], bc_lstick=(0.2, 0.1),
+                      radar_state=radar([MARKER], BALL_FAR), radar_age_ms=0.0)
+        self.assertEqual((row["src"], row["lstick_src"]),
+                         ("overlay:defense", "overlay:defense"))
+        self.assertEqual(row["lstick"], [0.0, 0.0])
+
+    def test_movement_idle_explicit_bc_stick_fallback(self):
+        ov = overlay(movement=FakeMovement(mode="idle", reason="no_ball"),
+                     movement_mode="active")
+        row = ov.step(10.0, bc_buttons=[], bc_lstick=(0.33, -0.21),
+                      radar_state=radar([MARKER], BALL_FAR), radar_age_ms=0.0)
+        self.assertEqual((row["lstick_src"], row["lstick_reason"]),
+                         ("bc", "bc_stick_fallback"))
+        self.assertEqual(row["lstick"], [0.33, -0.21])  # BC stick verbatim
+        self.assertFalse(row["lstick_applied"])
+
+    def test_no_movement_controller_stick_is_bc(self):
+        ov = overlay(defense=FakeDefense())
+        row = ov.step(10.0, bc_buttons=[], bc_lstick=(0.4, 0.4),
+                      radar_state=radar([MARKER], BALL_FAR), radar_age_ms=0.0)
+        self.assertEqual((row["lstick_src"], row["lstick_reason"]),
+                         ("bc", "movement_off"))
+        self.assertEqual(row["lstick"], [0.4, 0.4])
+        self.assertIsNone(row["movement"])
+
+    def test_shadow_movement_never_actuates(self):
+        ov = overlay(movement=FakeMovement(lstick=(0.7, 0.0)),
+                     movement_mode="shadow")
+        c = core_with(ov)
+        cmd = c.step(probs_with(EAST=0.9), 0.9, 0.0, 10.0,
+                     radar_state=radar([MARKER], BALL_FAR), radar_age_ms=0.0)
+        self.assertEqual(cmd.overlay["lstick_src"], "overlay:movement")
+        self.assertFalse(cmd.overlay["lstick_applied"])
+        self.assertAlmostEqual(cmd.lx, 0.9 * 0.6, places=7)  # BC EMA stick
+
+    def test_stale_radar_movement_idles_to_bc(self):
+        mv = FakeMovement(mode="idle", reason="radar_stale")
+        ov = overlay(movement=mv, movement_mode="active")
+        row = ov.step(10.0, bc_buttons=[], bc_lstick=(0.5, 0.5),
+                      radar_state=None, radar_age_ms=None)
+        self.assertEqual(row["lstick_src"], "bc")
+        self.assertEqual(row["lstick"], [0.5, 0.5])
+        # the controller is still consulted every tick, on sanitized input
+        self.assertEqual(mv.calls[0]["ball"], None)
+        self.assertEqual(mv.calls[0]["marker"], [])
+
+    def test_hybrid_tick_pad_command(self):
+        """The hybrid contract: one tick, BC buttons + movement lstick."""
+        ov = overlay(movement=MovementController(MovementConfig()),
+                     movement_mode="active")
+        c = core_with(ov)
+        rs = radar([MARKER, blob("own", 0.05, 0.5), blob("opp", 0.6, 0.6)],
+                   {"x": 0.75, "y": 0.5})
+        cmd = c.step(probs_with(EAST=0.9), 0.6, -0.6, 10.0,
+                     radar_state=rs, radar_age_ms=0.0)
+        self.assertEqual(cmd.buttons, ["EAST"])            # BC keeps buttons
+        self.assertGreater(cmd.lx, 0.0)                    # movement steers R
+        self.assertAlmostEqual(cmd.ly, 0.0, places=4)      # ball level -> no y
+        self.assertNotAlmostEqual(cmd.lx, 0.6 * 0.6, places=4)  # not BC's EMA
+        self.assertEqual(cmd.overlay["lstick_src"], "overlay:movement")
+
+    def test_no_radar_bc_stick_unchanged(self):
+        ov = overlay(movement=MovementController(MovementConfig()),
+                     movement_mode="active")
+        c = core_with(ov)
+        cmd = c.step(probs_with(), 0.9, -0.9, 10.0,
+                     radar_state=None, radar_age_ms=None)
+        # BC path untouched: lx = ema(0.9)=0.54, ly = ema(-0.9)=-0.54
+        self.assertAlmostEqual((cmd.lx, cmd.ly), (0.54, -0.54), places=7)
+        self.assertEqual(cmd.overlay["lstick_src"], "bc")
+
+    def test_single_lstick_owner_invariant(self):
+        # Across every arbitration branch exactly one lstick_src is emitted,
+        # drawn from the fixed vocabulary.
+        ov = overlay(defense=FakeDefense("switch"),
+                     setpiece=FakeSetPiece("EXECUTE", "short_pass", ["SOUTH"]),
+                     movement=FakeMovement(lstick=(0.7, 0.0)),
+                     movement_mode="active")
+        rs = radar([MARKER], BALL_FAR)
+        vocab = {"bc", "overlay:setpiece", "overlay:defense",
+                 "overlay:movement"}
+        rows = [ov.step(10.0, bc_buttons=[], radar_state=rs, radar_age_ms=0.0),
+                ov.step(10.5, bc_buttons=[], radar_state=rs, radar_age_ms=0.0),
+                ov.step(11.0, bc_buttons=[], radar_state=None,
+                        radar_age_ms=None)]
+        for row in rows:
+            self.assertIn(row["lstick_src"], vocab)
+            self.assertIn("lstick", row)
+            if row["lstick_src"] in ("overlay:setpiece", "overlay:defense"):
+                self.assertEqual(row["lstick"], [0.0, 0.0])
+            if row["lstick_src"] == "bc":
+                self.assertIn(row["lstick_reason"],
+                              ("bc_stick_fallback", "movement_off"))
 
 
 if __name__ == "__main__":

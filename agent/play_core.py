@@ -148,18 +148,26 @@ class PlayCore:
             # T-122 arbiter: the overlay sees the same pre-append press stream
             # the DC did; when it wins the tick it REPLACES the command (one
             # source actuates per tick — no merge) and the history entry is
-            # rewritten to what actually reached the pad.
+            # rewritten to what actually reached the pad. T-125: bc_lstick is
+            # the post-EMA/deadzone BC stick — the explicit fallback the
+            # arbiter echoes when the movement lane idles.
             if self.dc is None:
                 self.press_hist.append((now_s, frozenset(pressed)))
             odec = self.overlay.step(now_s, bc_buttons=pressed, bc_held=held,
+                                     bc_lstick=(lx, ly),
                                      radar_state=radar_state,
                                      radar_age_ms=radar_age_ms,
                                      press_history=self.press_hist)
             if odec["applied"]:
                 pressed = list(odec["buttons"])
-                held, lt, rt, lx, ly = [], 0, 0, 0.0, 0.0
+                held, lt, rt = [], 0, 0
+                lx, ly = tuple(odec.get("lstick") or (0.0, 0.0))
                 for _b in pressed:
                     self.hold[_b] = self.cfg.btn_min_hold - 1
                 self.press_hist[-1] = (now_s, frozenset(pressed))
+            elif odec.get("lstick_applied"):
+                # T-125 hybrid tick: BC keeps buttons/triggers; the movement
+                # lane owns lstick this tick.
+                lx, ly = tuple(odec["lstick"])
 
         return PadCommand(pressed, held, lt, rt, lx, ly, dec, odec)

@@ -71,6 +71,11 @@ try:  # T-122: set-piece FSM + the per-tick arbiter between setpiece/defense/BC
 except Exception:  # pragma: no cover
     SetPieceController = OverlayConfig = RuleOverlay = resolve_overlay_mode = None
 
+try:  # T-125: radar-driven lstick lane — movement steers, BC keeps buttons
+    from movement_controller import MovementConfig, MovementController
+except Exception:  # pragma: no cover
+    MovementConfig = MovementController = None
+
 try:  # functional core: probs + radar + clock -> pad command (FC-P0; pure, no I/O)
     from play_core import CoreConfig, PlayCore
 except Exception:  # pragma: no cover
@@ -167,6 +172,15 @@ def main() -> int:
                          "gated tick. shadow computes + logs decisions to "
                          "radar.jsonl but drives the pad exactly like BC; active "
                          "lets the overlay actuate. OFF by default")
+    ap.add_argument("--movement", dest="movement", default="off",
+                    choices=["off", "shadow", "active"],
+                    help="T-125 radar-driven lstick (agent/movement_controller.py): "
+                         "the movement lane owns lstick while BC keeps buttons "
+                         "(arbiter priority setpiece > defense > movement > bc; "
+                         "on idle the BC stick is used verbatim). shadow computes "
+                         "+ logs each tick's decision into radar.jsonl and "
+                         "actuates BC exactly as today; active lets it drive "
+                         "lstick. OFF by default")
     ap.add_argument("--dc-dist-switch", type=float, default=None,
                     help="DefenseConfig.dist_switch (default = DefenseConfig default)")
     ap.add_argument("--dc-cooldown", type=float, default=None,
@@ -185,6 +199,12 @@ def main() -> int:
     # maps to ("active", False) per the compat contract.
     omode, o_setpiece = (resolve_overlay_mode(args.rule_overlay, args.defense_controller)
                          if resolve_overlay_mode is not None else ("off", False))
+    # T-125: movement lane resolves the same way; on its own it still builds the
+    # arbiter (movement-only), so radar.jsonl opens for its decisions too.
+    mmode = args.movement
+    if mmode != "off" and (MovementController is None or radar_extract is None):
+        print("[pad] --movement unavailable (import failed) -> off", flush=True)
+        mmode = "off"
 
     for _sig in ("SIGTERM", "SIGBREAK"):  # Windows: SIGTERM is rarely delivered, SIGBREAK is catchable
         try:
@@ -256,7 +276,8 @@ def main() -> int:
         if args.log_probs:
             probs_fp = (out / "probs.jsonl").open("w", encoding="utf-8")
     radar_fp = None
-    if out and (args.radar_log or omode != "off") and radar_extract is not None:
+    if out and (args.radar_log or omode != "off" or mmode != "off") \
+            and radar_extract is not None:
         radar_fp = (out / "radar.jsonl").open("w", encoding="utf-8")
         (out / "meta.json").write_text(json.dumps({
             "schema_version": 2,
@@ -278,6 +299,7 @@ def main() -> int:
             "btn_min_hold": args.btn_min_hold,
             "radar_log": bool(radar_fp),
             "rule_overlay": omode,
+            "movement": mmode,
             "gate": {"green_frac_min": 0.45, "dark_max": 0.12, "white_max": 0.05},
             "argv": sys.argv[1:],
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -296,30 +318,40 @@ def main() -> int:
     # for golden_replay of pre-T-122 records — the shell no longer uses it.
     dc_fp = None
     overlay = None
-    if omode != "off":
-        if (RuleOverlay is None or DefenseController is None
-                or radar_extract is None):
-            print("[pad] --rule-overlay/--defense-controller unavailable "
-                  "(import failed) -> off", flush=True)
-            omode = "off"
+    if omode != "off" or mmode != "off":
+        if (RuleOverlay is None or radar_extract is None
+                or (omode != "off" and DefenseController is None)
+                or (mmode != "off" and MovementController is None)):
+            print("[pad] --rule-overlay/--defense-controller/--movement "
+                  "unavailable (import failed) -> off", flush=True)
+            omode = mmode = "off"
         else:
-            dcfg = DefenseConfig()
-            for _f, _a in (("dist_switch", "dc_dist_switch"), ("cooldown_s", "dc_cooldown"),
-                           ("stuck_silent_s", "dc_stuck_silent"), ("stuck_dist", "dc_stuck_dist"),
-                           ("max_switch_per_min", "dc_max_per_min")):
-                _v = getattr(args, _a)
-                if _v is not None:
-                    setattr(dcfg, _f, _v)
-            oset = (SetPieceController()
-                    if o_setpiece and SetPieceController is not None else None)
-            overlay = RuleOverlay(defense=DefenseController(dcfg), setpiece=oset,
-                                  cfg=OverlayConfig(mode=omode))
+            dctrl = oset = mv = None
+            if omode != "off":
+                dcfg = DefenseConfig()
+                for _f, _a in (("dist_switch", "dc_dist_switch"), ("cooldown_s", "dc_cooldown"),
+                               ("stuck_silent_s", "dc_stuck_silent"), ("stuck_dist", "dc_stuck_dist"),
+                               ("max_switch_per_min", "dc_max_per_min")):
+                    _v = getattr(args, _a)
+                    if _v is not None:
+                        setattr(dcfg, _f, _v)
+                dctrl = DefenseController(dcfg)
+                oset = (SetPieceController()
+                        if o_setpiece and SetPieceController is not None else None)
+            if mmode != "off":
+                mv = MovementController(MovementConfig())
+            # movement-only runs arbitrate with no button controllers; cfg.mode
+            # then just labels the rows (no overlay-owned ticks can fire).
+            overlay = RuleOverlay(defense=dctrl, setpiece=oset, movement=mv,
+                                  cfg=OverlayConfig(
+                                      mode=(omode if omode != "off" else mmode),
+                                      movement_mode=mmode))
             if out and args.defense_controller:
                 # compat: dc_log.jsonl keeps the decide() schema, fed from the
                 # defense decision embedded in each arbitration row.
                 dc_fp = (out / "dc_log.jsonl").open("w", encoding="utf-8")
-            print(f"[pad] rule-overlay {omode} defense=ON "
-                  f"setpiece={'ON' if oset else 'off'} "
+            print(f"[pad] rule-overlay {omode} defense={'ON' if dctrl else 'off'} "
+                  f"setpiece={'ON' if oset else 'off'} movement={mmode} "
                   f"age<={overlay.cfg.radar_max_age_ms:.0f}ms "
                   f"cap={overlay.cfg.max_actions}/{overlay.cfg.action_window_s}s "
                   f"lb_gap={overlay.cfg.lb_min_gap_s}s", flush=True)
@@ -478,6 +510,21 @@ def main() -> int:
                 radar_fp.write(json.dumps({"i": frames, "t": round(time.perf_counter() - t0, 3),
                                            **cmd.overlay}) + "\n")
                 radar_fp.flush()
+            _mv = (cmd.overlay or {}).get("movement")
+            if radar_fp is not None and _mv is not None:
+                # T-125: one movement row per gated tick (spec shape
+                # t_ms/src/reason/lstick; "action" keeps ab_rule_overlay.py's
+                # analyzer working — it reads r["action"] on every src row;
+                # applied marks whether the decision reached the pad — always
+                # False in shadow mode).
+                radar_fp.write(json.dumps({
+                    "i": frames, "t": round(time.perf_counter() - t0, 3),
+                    "type": "movement", "t_ms": cmd.overlay["t_ms"],
+                    "src": "overlay:movement", "action": _mv["mode"],
+                    "reason": _mv["reason"], "mode": _mv["mode"],
+                    "lstick": list(_mv["lstick"]),
+                    "applied": bool(cmd.overlay.get("lstick_applied"))}) + "\n")
+                radar_fp.flush()
             if out and args.hud_every > 0 and time.perf_counter() - t0 >= hud_next:
                 h, w = frame.shape[:2]
                 hud_img = cv2.resize(frame, (960, int(h * 960.0 / w)), interpolation=cv2.INTER_AREA) if w > 960 else frame
@@ -541,7 +588,7 @@ def main() -> int:
                "latency_ms_p50": round(float(np.percentile(lat, 50)), 1) if lat else None,
                "latency_ms_p95": round(float(np.percentile(lat, 95)), 1) if lat else None,
                "dry_run": args.dry_run, "policy": args.policy,
-               "rule_overlay": omode,
+               "rule_overlay": omode, "movement": mmode,
                "overlay_applied_ticks": stats["overlay_applied"],
                "overlay_suppressed_ticks": stats["overlay_suppressed"],
                "policy_sha256": policy_sha, "thresholds_source": thr_source,

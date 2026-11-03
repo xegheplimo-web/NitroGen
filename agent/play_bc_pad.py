@@ -81,6 +81,8 @@ try:  # functional core: probs + radar + clock -> pad command (FC-P0; pure, no I
 except Exception:  # pragma: no cover
     CoreConfig = PlayCore = None
 
+from blind_gate import blind_tick
+
 try:  # T-130: windowed GRU-BC policy — the sequence-based button source (--policy-kind)
     from gru_live import GruLivePolicy, load_gru_meta, resolve_policy_kind
 except Exception:  # pragma: no cover - module mode (`-m agent.play_bc_pad`)
@@ -192,6 +194,11 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--record", default=None)
     ap.add_argument("--allow-unfocused", action="store_true")
+    ap.add_argument("--blind-gate", type=float, default=1.0,
+                    help="T-141b: freeze the pad (no buttons/triggers/neutral "
+                         "stick) while the radar marker has been missing for "
+                         "this long; 0 disables. 0 also disables the gate "
+                         "entirely")
     ap.add_argument("--capture", choices=("dxgi", "wgc"), default="dxgi",
                     help="wgc = Windows.Graphics.Capture of the game WINDOW: keeps "
                          "working while the window is covered (DXGI only sees the "
@@ -465,6 +472,10 @@ def main() -> int:
         cap = DxgiCapture(hwnd)
         guard = CaptureGuard(hwnd) if (CaptureGuard is not None and args.capture_guard) else None
     print(f"[pad] capture_guard={'ON' if guard is not None else 'off'}", flush=True)
+    # T-141b blind gate state
+    last_marker_t: float | None = None
+    blind = False
+    blind_frames = 0
     hist: deque = deque(maxlen=max(1, args.stack))
     out = Path(args.record) if args.record else None
     st = StageTimer(enabled=args.stage_timing, out=out)
@@ -747,6 +758,17 @@ def main() -> int:
                 stats["overlay_applied"] += 1 if cmd.overlay["applied"] else 0
                 stats["overlay_suppressed"] += 1 if cmd.overlay["suppressed"] else 0
 
+            # T-141b: marker tracking -> blind suppression
+            if rr is not None and args.blind_gate > 0:
+                marker_seen = any(b.get("cls") == "marker"
+                                  for b in rr.get("blobs") or [])
+                blind, last_marker_t = blind_tick(marker_seen, last_marker_t,
+                                                  time.perf_counter(),
+                                                  args.blind_gate)
+                if blind:
+                    pressed, held, lt, rt = [], [], 0, 0
+                    lx = ly = 0.0
+                    blind_frames += 1
             if not args.dry_run:
                 pad.reset()
                 for name in pressed:

@@ -1244,3 +1244,31 @@ Sau T-135/T-136 (picker + chỉ nhận blob sáng), phát lại chính record đ
 Muốn movement có ích thì phải có detector bóng thật (cần crop native từ 1 trận: `--radar-dump 12`).
 
 **Bài học**: không được trộn "số đo từ trận đã chạy" với "số dự phóng từ replay code mới" trong cùng một câu.
+
+## D-65 (03/11/2026) — CHỐT: KHÔNG thể chạy ẩn. Game bỏ input khi cửa sổ không phải foreground (đo A/B, có control)
+
+**Câu hỏi của Sếp**: "khi bật mode, bắt buộc phải hiện màn hình đang đá bóng, không làm được việc khác — làm sao để nó chạy mà không cần hiện màn hình?"
+
+**Đã làm được (giữ lại, có ích lâu dài)**:
+- `agent/wgc_capture.py` — Windows Graphics Capture theo **cửa sổ** (không phải màn hình).
+- `agent/window_geom.py` — cắt **client area** khỏi frame WGC (bỏ title bar/border; nếu không cắt, mọi toạ độ radar lệch đúng chiều cao title bar).
+- `agent/play_bc_pad.py --capture wgc` — dùng WGC thay DXGI, tự bỏ `capture_guard` (không còn khái niệm bị che).
+- **Đo được**: cửa sổ game bị che / không foreground → WGC vẫn trả frame, `radar ok 100%`, motion 6.18–7.28 (game vẫn mô phỏng). Tức **chụp ẩn thì được**.
+
+**Nhưng input thì KHÔNG** (đây là chốt):
+- Probe có control (`out/fc/kbd_trial/hidden_mode_pause_probe.py`): bấm **START** trên pad.
+  - Game **đang focus**: độ sáng khung hình 57.6 → **75.2** (delta **+17.6**) = overlay pause hiện ra ⇒ detector hoạt động.
+  - Game **không focus**: 57.4 → 57.3 (delta **-0.0**), motion sau đó 1.80 ⇒ **không có gì xảy ra**.
+- Kết luận: FC Online **chỉ đọc tay cầm ảo khi cửa sổ đang là foreground**. Chạy ẩn = bot mù điều khiển, đá mà không can thiệp được ⇒ vô nghĩa.
+
+**Đã loại các hướng khác bằng đo, không bằng suy đoán**:
+- Marker-drift (`hidden_mode_ab.py`) **không dùng được** để kết luận: cùng một động tác giữ stick trái cho drift **+0.189**, **+0.105**, rồi **-0.124** ở ba lần chạy ⇒ nhiễu do AI/camera, không phải tín hiệu. Ghi lại để không ai dùng lại metric này.
+- Cách lấy foreground: `SetForegroundWindow` và `Alt+Tab` đều bị game **giành lại**; chỉ **click chuột thật** vào cửa sổ khác (Notepad topmost) mới chuyển được.
+- Cửa sổ game hiện ở chế độ **windowed 2119×1398** (không fullscreen) — đây là lý do trước đó radar `ok` chỉ 1/107: toạ độ radar tính theo màn hình full.
+
+**Hệ quả / lựa chọn còn lại** (nói thẳng với Sếp):
+1. Bot chỉ chạy được khi **game là cửa sổ foreground** ⇒ chạy theo lịch lúc Sếp không dùng máy (cron), hoặc
+2. Máy thứ 2 / VM có GPU — tốn kém, chỉ đáng khi bot đã đá đủ tốt.
+3. Không dùng RDPWrap/patch `termsrv.dll` trên máy chính (rủi ro Windows Update + anti-cheat).
+
+**Bài học**: muốn kết luận "game có nhận input khi không focus" thì phải dùng **thay đổi toàn màn hình có control cùng phép đo** (pause overlay), không dùng vị trí marker — marker là toạ độ tương đối, nhiễu hơn tín hiệu.

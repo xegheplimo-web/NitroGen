@@ -1,11 +1,11 @@
 # NitroGen-main direct dependencies — auto-derived from agent/*.py imports
 # (uv-managed venv: E:/NitroGen-main/.venv, versions pinned to the working venv as of 2026-11-01)
 # torch/torchvision +cu124 requires the PyTorch CUDA index:
-#   uv pip install torch==2.6.0+cu124 torchvision==0.21.0+cu124 --index-url https://download.pytorch.org/whl/cu124
+#   uv pip install torch==2.13.0 torchvision==0.21.0+cu124 --index-url https://download.pytorch.org/whl/cu124
 numpy==2.5.4
 opencv-python==5.0.0.93
 pyarrow==26.0.0
-torch==2.6.0+cu124
+torch==2.13.0
 torchvision==0.21.0+cu124
 vgamepad==0.1.0
 winsdk==1.0.0b10
